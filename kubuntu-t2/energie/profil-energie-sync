@@ -6,7 +6,8 @@
 #                 l'EPP « power » de power-profiles-daemon donnait 36,9 s / 1 198 J) ;
 #   équilibré   : 3000 MHz avec turbo, EPP balance_performance (16,1 s / 1 023 J) ;
 #   performance : turbo complet, EPP de power-profiles-daemon (performance) (15,0 s / 1 186 J).
-# Radeon : auto en performance ou avec un écran externe, low sinon (après 3 relevés, 9 s).
+# Radeon : high en performance (cœur et mémoire au maximum : en auto, la VRAM restait à 300 MHz au lieu de 1470 en jeu),
+#          auto avec un écran externe, low sinon (après 3 relevés, 9 s).
 # power-profiles-daemon réécrit l'EPP à chaque changement de profil : il est réimposé ici à chaque relevé.
 # Installé dans /usr/local/sbin, lancé par profil-energie-sync.service. Source : dépôt macbook-t1-linux, kubuntu-t2/energie/.
 PP="org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles"
@@ -45,7 +46,8 @@ while :; do
     f=$d/device/power_dpm_force_performance_level; cur=$(cat $f)
     if [ "$P" = performance ] || [ $ext = 1 ]; then
       lows=0
-      [ "$cur" = auto ] || { echo auto > $f && logger -t profil-energie-sync "$(basename $d): auto (profil=${P:-?} externe=$ext)"; }
+      if [ "$P" = performance ]; then niv=high; else niv=auto; fi
+      [ "$cur" = $niv ] || { echo $niv > $f && logger -t profil-energie-sync "$(basename $d): $niv (profil=${P:-?} externe=$ext)"; }
     else
       lows=$((lows + 1))
       [ $lows -ge 3 ] && [ "$cur" != low ] && echo low > $f && logger -t profil-energie-sync "$(basename $d): low (profil=${P:-?})"

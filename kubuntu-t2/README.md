@@ -39,6 +39,12 @@ Base : ISO Kubuntu de [t2linux](https://wiki.t2linux.org/), noyau `7.3.5-1-t2-re
 - **Plymouth et la Touch Bar** : `appletbdrm` (60x2170) est dans l'initramfs et compte comme un écran ;
   `Window.GetWidth()` sans indice renvoie la plus petite largeur → thème centré sur 60 px. Le thème choisit le plus grand écran.
 - Kubuntu n'a pas `plymouth-set-default-theme` : le thème passe par l'alternative `default.plymouth`.
+- **Jeux sous Wine** : le CPU (i7-8750H) atteint 100 °C ventilateurs au maximum et se bride. Un vieux client D3D9 (WoW 1.12)
+  traduit par `wined3d` occupe deux cœurs (jeu + traduction en OpenGL) : DXVK (Vulkan RADV) supprime le second, le CPU
+  redescend vers 90 °C et garde son turbo. Ubuntu ne fournit DXVK qu'en 64 bits : pour un jeu 32 bits, prendre `x32/d3d9.dll`
+  de l'archive officielle et le poser dans `syswow64` du préfixe (surcharge `d3d9=native`). Limiter à 60 images/s.
+- En profil performance, la Radeon est mise en `high` : en `auto`, sa mémoire vidéo reste à 300 MHz avec l'écran interne.
+- `DRI_PRIME=1` désigne ici l'**Intel** (GPU secondaire par rapport à KWin, qui tourne sur la Radeon).
 
 ## Dossiers
 

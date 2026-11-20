@@ -6,14 +6,13 @@
 #                 l'EPP « power » de power-profiles-daemon donnait 36,9 s / 1 198 J) ;
 #   équilibré   : 3000 MHz avec turbo, EPP balance_performance (16,1 s / 1 023 J) ;
 #   performance : turbo complet, EPP de power-profiles-daemon (performance) (15,0 s / 1 186 J).
-# Radeon : high en performance (cœur et mémoire au maximum : en auto, la VRAM restait à 300 MHz au lieu de 1470 en jeu),
-#          auto avec un écran externe, low sinon (après 3 relevés, 9 s).
+# Radeon : performance = high (cœur et mémoire au maximum : en auto, la VRAM restait à 300 MHz au lieu de 1470 en jeu) ;
+#          équilibré = auto ; économie = low (après 3 relevés, 9 s), sauf écran externe branché = auto.
 # power-profiles-daemon réécrit l'EPP à chaque changement de profil : il est réimposé ici à chaque relevé.
 # Installé dans /usr/local/sbin, lancé par profil-energie-sync.service. Source : dépôt macbook-t1-linux, kubuntu-t2/energie/.
 PP="org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles"
 CPU=/sys/devices/system/cpu
 T=$CPU/intel_pstate/no_turbo
-MAX=$(cat $CPU/cpu0/cpufreq/cpuinfo_max_freq)
 lows=0
 while :; do
   P=$(busctl get-property $PP ActiveProfile 2>/dev/null | awk -F'"' '{print $2}')
@@ -21,11 +20,13 @@ while :; do
   case "$P" in
     power-saver) nt=1; mx=2200000; epp=balance_performance ;;
     balanced)    nt=0; mx=3000000; epp=balance_performance ;;
-    performance) nt=0; mx=$MAX;    epp= ;;
+    performance) nt=0; mx=max;     epp= ;;
     *)           nt=; mx=; epp= ;;
   esac
   if [ -n "$nt" ]; then
     [ "$(cat $T)" = $nt ] || { echo $nt > $T && logger -t profil-energie-sync "cpu: turbo $([ $nt = 0 ] && echo activé || echo coupé) (profil=$P)"; }
+    # max relu après le turbo : turbo coupé, cpuinfo_max_freq ne donne que la fréquence de base (2200 MHz)
+    [ "$mx" = max ] && mx=$(cat $CPU/cpu0/cpufreq/cpuinfo_max_freq)
     if [ "$(cat $CPU/cpu0/cpufreq/scaling_max_freq)" != "$mx" ]; then
       for m in $CPU/cpu[0-9]*/cpufreq/scaling_max_freq; do echo $mx > $m; done
       logger -t profil-energie-sync "cpu: max $((mx / 1000)) MHz (profil=$P)"
@@ -44,13 +45,17 @@ while :; do
       [ "$(cat $c/status 2>/dev/null)" = connected ] && ext=1
     done
     f=$d/device/power_dpm_force_performance_level; cur=$(cat $f)
-    if [ "$P" = performance ] || [ $ext = 1 ]; then
-      lows=0
-      if [ "$P" = performance ]; then niv=high; else niv=auto; fi
-      [ "$cur" = $niv ] || { echo $niv > $f && logger -t profil-energie-sync "$(basename $d): $niv (profil=${P:-?} externe=$ext)"; }
-    else
+    case "$P" in
+      performance) niv=high ;;
+      power-saver) if [ $ext = 1 ]; then niv=auto; else niv=low; fi ;;
+      *)           niv=auto ;;
+    esac
+    if [ $niv = low ]; then
       lows=$((lows + 1))
       [ $lows -ge 3 ] && [ "$cur" != low ] && echo low > $f && logger -t profil-energie-sync "$(basename $d): low (profil=${P:-?})"
+    else
+      lows=0
+      [ "$cur" = $niv ] || { echo $niv > $f && logger -t profil-energie-sync "$(basename $d): $niv (profil=${P:-?} externe=$ext)"; }
     fi
   done
   sleep 3

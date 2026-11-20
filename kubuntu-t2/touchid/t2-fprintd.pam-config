@@ -1,0 +1,8 @@
+Name: Touch ID T2 (3 essais, 30 s, invite sur la Touch Bar)
+Default: no
+Priority: 260
+Conflicts: fprintd
+Auth-Type: Primary
+Auth:
+	optional	pam_exec.so quiet seteuid type=auth /usr/local/lib/t1bridge/touchid-context 3 30
+	[success=end default=ignore]	pam_fprintd.so max-tries=3 timeout=30

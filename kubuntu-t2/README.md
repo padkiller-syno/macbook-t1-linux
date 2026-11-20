@@ -27,8 +27,14 @@ Base : ISO Kubuntu de [t2linux](https://wiki.t2linux.org/), noyau `7.3.5-1-t2-re
 
 ## Pièges propres au T2
 
-- **Touch ID exige une connexion macOS par mot de passe** depuis la dernière mise sous tension de la T2 (« SEP still
-  locked »). Un redémarrage simple garde le déverrouillage ; un arrêt complet, un arrêt forcé ou une panique le perdent.
+- **Touch ID exige une connexion macOS par mot de passe** avant de démarrer Linux (« SEP still locked »). Constaté le 20/11 :
+  un redémarrage Linux → Linux **perd aussi** le déverrouillage (la T2 redémarre avec le Mac), comme un arrêt complet.
+  Sinon, sudo et l'écran de verrouillage retombent sur le mot de passe après l'échec de Touch ID.
+- Touch ID à 3 essais / 30 s : profil PAM `touchid/t2-fprintd.pam-config` (installeur `touchid/install-t2-fprintd.sh`),
+  qui contient aussi la ligne `touchid-context` de l'invite Touch Bar : une ligne ajoutée à la main dans `common-auth`
+  disparaîtrait au prochain `pam-auth-update`.
+- Radeon au repos : 8,4-8,7 W même en `low` (écran interne). Le lien PCIe reste à 8 GT/s même en `manual` niveau 0
+  (`pp_dpm_pcie` sans effet, testé par `energie/test-radeon-pcie.sh`) : aucun gain par là.
 - **`t2_ncm` sans porteuse au démarrage** (lien CDC-NCM vers la T2, utilisé par Touch ID), que `cdc_ncm` soit chargé dans
   l'initramfs ou après : `touchid/t2-ncm-reveil` réautorise le périphérique USB (`authorized` 0/1), ce qui relance la
   négociation. Il est ordonné avant `kait2en-t2-touchid` : un `systemctl restart` de ce service doit y être `--no-block`.

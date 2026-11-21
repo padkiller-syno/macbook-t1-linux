@@ -7,7 +7,8 @@
 #   équilibré   : 3000 MHz avec turbo, EPP balance_performance (16,1 s / 1 023 J) ;
 #   performance : turbo complet, EPP de power-profiles-daemon (performance) (15,0 s / 1 186 J).
 # Radeon : performance = high (cœur et mémoire au maximum : en auto, la VRAM restait à 300 MHz au lieu de 1470 en jeu) ;
-#          équilibré = auto ; économie = low (après 3 relevés, 9 s), sauf écran externe branché = auto.
+#          équilibré = auto ; économie = plafond (manual, cœur 214-556 MHz = paliers 0-3, mémoire 300 MHz : au repos
+#          +0,3 W par rapport à low, en jeu 2,5 fois plus de cœur), après 3 relevés (9 s), sauf écran externe = auto.
 # power-profiles-daemon réécrit l'EPP à chaque changement de profil : il est réimposé ici à chaque relevé.
 # Installé dans /usr/local/sbin, lancé par profil-energie-sync.service. Source : dépôt macbook-t1-linux, kubuntu-t2/energie/.
 PP="org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles"
@@ -47,12 +48,17 @@ while :; do
     f=$d/device/power_dpm_force_performance_level; cur=$(cat $f)
     case "$P" in
       performance) niv=high ;;
-      power-saver) if [ $ext = 1 ]; then niv=auto; else niv=low; fi ;;
+      power-saver) if [ $ext = 1 ]; then niv=auto; else niv=plafond; fi ;;
       *)           niv=auto ;;
     esac
-    if [ $niv = low ]; then
+    if [ $niv = plafond ]; then
       lows=$((lows + 1))
-      [ $lows -ge 3 ] && [ "$cur" != low ] && echo low > $f && logger -t profil-energie-sync "$(basename $d): low (profil=${P:-?})"
+      # manual + paliers 0-3 ; réappliqué si le niveau ou les paliers ont été remis (réveil, autre écriture)
+      pal=$(grep '\*' $d/device/pp_dpm_sclk | cut -d: -f1); mpal=$(grep '\*' $d/device/pp_dpm_mclk | cut -d: -f1)
+      if [ $lows -ge 3 ] && { [ "$cur" != manual ] || [ "${pal:-9}" -gt 3 ] || [ "${mpal:-9}" -gt 0 ]; }; then
+        echo manual > $f && echo "0 1 2 3" > $d/device/pp_dpm_sclk && echo 0 > $d/device/pp_dpm_mclk \
+          && logger -t profil-energie-sync "$(basename $d): plafond 214-556 MHz (profil=${P:-?})"
+      fi
     else
       lows=0
       [ "$cur" = $niv ] || { echo $niv > $f && logger -t profil-energie-sync "$(basename $d): $niv (profil=${P:-?} externe=$ext)"; }

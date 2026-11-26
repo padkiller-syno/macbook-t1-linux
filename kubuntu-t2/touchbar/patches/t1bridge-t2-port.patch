@@ -9347,7 +9347,7 @@ index 6e733d7..a7f339f 100644
 +    pixels: CAMERA_OFF_PIXELS,
 +};
 diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
-index 4c0ae87..8d92ad9 100644
+index 4c0ae87..4e77d56 100644
 --- a/crates/t1-touchbar/src/stock_slice.rs
 +++ b/crates/t1-touchbar/src/stock_slice.rs
 @@ -4,36 +4,143 @@ use std::{error::Error, fmt};
@@ -9782,6 +9782,15 @@ index 4c0ae87..8d92ad9 100644
      x: u32,
      width: u32,
 +    group: u8,
++}
++
++const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
++    Slot {
++        item,
++        x,
++        width,
++        group,
++    }
  }
  
 -const NORMAL_CONTROLS: [NativeControl; 10] = [
@@ -9835,15 +9844,6 @@ index 4c0ae87..8d92ad9 100644
 -        x: 1_988,
 -        width: 182,
 -    },
-+const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
-+    Slot {
-+        item,
-+        x,
-+        width,
-+        group,
-+    }
-+}
-+
 +/// Escape, applications, lights, media, system meter, mute and volume.
 +const MAIN_PAGE: [Slot; 9] = [
 +    slot(Item::Apps, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
@@ -9906,8 +9906,8 @@ index 4c0ae87..8d92ad9 100644
 +    slot(Item::Theme(ColorTheme::Dark), 1_382, 128, 3),
 +    slot(Item::KeyboardSlider, 1_526, 448, 4),
 +    slot(Item::KeyboardToggle, 1_990, 180, 5),
- ];
- 
++];
++
 +const LIGHTS_PAGE: [Slot; 6] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
 +    slot(Item::DisplaySlider, 278, 720, 1),
@@ -9939,8 +9939,8 @@ index 4c0ae87..8d92ad9 100644
 +    slot(Item::Profile(PowerProfile::Saver), 1_030, 374, 4),
 +    slot(Item::Profile(PowerProfile::Balanced), 1_412, 374, 4),
 +    slot(Item::Profile(PowerProfile::Performance), 1_794, 376, 4),
-+];
-+
+ ];
+ 
 +const POWER_PAGE: [Slot; 6] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
 +    slot(Item::BatteryInfo, 278, 420, 1),
@@ -10292,12 +10292,16 @@ index 4c0ae87..8d92ad9 100644
 +                && let Some(progress) = levels.progress
 +            {
 +                self.draw_gauge(frame, capsule, progress, PROGRESS_FILL)?;
-+            }
+             }
+-            let action = control_action(item.control);
+-            self.draw_plate(frame, item.bounds, action, pressed)?;
+-            let symbol = control_symbol(item.control);
+-            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
 +            start = end;
-+        }
-+        Ok(())
-+    }
-+
+         }
+         Ok(())
+     }
+ 
 +    /// Pressed (or playing) shading of a key.
 +    fn draw_highlight(
 +        self,
@@ -10609,15 +10613,11 @@ index 4c0ae87..8d92ad9 100644
 +            Item::Theme(theme) => {
 +                let color = if levels.theme == Some(theme) { LABEL } else { DIM_LABEL };
 +                stock_art::draw_text(frame, bounds, theme.label(), color, Align::Center)?;
-             }
--            let action = control_action(item.control);
--            self.draw_plate(frame, item.bounds, action, pressed)?;
--            let symbol = control_symbol(item.control);
--            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
-         }
-         Ok(())
-     }
- 
++            }
++        }
++        Ok(())
++    }
++
 +    /// Icon then text, centred together in `bounds`.
 +    fn draw_icon_and_label(
 +        self,
@@ -10912,7 +10912,7 @@ index 4c0ae87..8d92ad9 100644
          Ok(())
      }
  
-@@ -387,23 +1581,71 @@ impl StockBar {
+@@ -387,23 +1581,64 @@ impl StockBar {
              return None;
          }
          let slot = u32::try_from(
@@ -10927,22 +10927,15 @@ index 4c0ae87..8d92ad9 100644
              .flatten()
      }
  
-+    /// Escape plus F1-F12, and the launcher key after escape when apps exist.
++    /// Escape plus F1-F12 only: the launcher key stays on the normal row.
++    #[allow(clippy::unused_self)]
 +    const fn function_slot_count(self) -> u32 {
-+        if self.app_count > 0 {
-+            FUNCTION_SLOT_COUNT + 1
-+        } else {
-+            FUNCTION_SLOT_COUNT
-+        }
++        FUNCTION_SLOT_COUNT
 +    }
 +
++    #[allow(clippy::unused_self)]
 +    const fn function_action(self, slot: u32) -> Option<StockAction> {
-+        match (self.app_count > 0, slot) {
-+            (true, 1) => Some(StockAction::ToggleApps),
-+            (true, 0) => function_action(0),
-+            (true, _) => function_action(slot - 1),
-+            (false, _) => function_action(slot),
-+        }
++        function_action(slot)
 +    }
 +
 +    /// Normal-row escape keeps the 13-slot width whether or not the launcher exists.
@@ -10989,7 +10982,7 @@ index 4c0ae87..8d92ad9 100644
          let inset = self.scaled_x(5).min((right - left) / 2);
          let left_inset = if slot == 0 { 0 } else { inset };
          Rectangle {
-@@ -414,43 +1656,87 @@ impl StockBar {
+@@ -414,43 +1649,87 @@ impl StockBar {
          }
      }
  
@@ -11098,7 +11091,7 @@ index 4c0ae87..8d92ad9 100644
      }
  
      fn active_right(self) -> u32 {
-@@ -491,36 +1777,71 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
+@@ -491,36 +1770,71 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
          && y < bounds.y.saturating_add(bounds.height)
  }
  
@@ -11194,21 +11187,21 @@ index 4c0ae87..8d92ad9 100644
  const fn function_action(slot: u32) -> Option<StockAction> {
      Some(match slot {
          0 => StockAction::Escape,
-@@ -606,21 +1927,328 @@ mod tests {
+@@ -606,21 +1920,328 @@ mod tests {
      }
  
      #[test]
 -    fn normal_row_uses_fixed_grouped_controls() {
-+    fn launcher_key_follows_escape_in_the_fn_row_only() {
++    fn fn_row_keeps_only_escape_and_function_keys_with_a_launcher() {
 +        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
 +            .unwrap()
 +            .with_apps(3, false);
 +        let key = bar.function_slot(1);
 +        assert_eq!(
 +            bar.action_for_gesture(tap(f64::from(key.x + key.width / 2), 30.0), true),
-+            Some(StockAction::ToggleApps)
++            Some(StockAction::Function(FunctionKey::F1))
 +        );
-+        let last = bar.function_slot(13);
++        let last = bar.function_slot(12);
 +        assert_eq!(
 +            bar.action_for_gesture(tap(f64::from(last.x + last.width / 2), 30.0), true),
 +            Some(StockAction::Function(FunctionKey::F12))
@@ -11337,7 +11330,7 @@ index 4c0ae87..8d92ad9 100644
              );
 -            assert_eq!(action, Some(control_action(item.control)));
 +            assert_eq!(PowerProfile::from_name(profile.name()), Some(profile));
-+        }
+         }
 +        assert_eq!(PowerProfile::from_name("turbo"), None);
 +        // « 100 % » only with a battery charge limit, between the Radeon and the profiles
 +        assert!(power.page_items().iter().all(|item| item.item != Item::FullCharge));
@@ -11477,7 +11470,7 @@ index 4c0ae87..8d92ad9 100644
 +        let mut ppm = format!("P6 {NATIVE_WIDTH} {NATIVE_HEIGHT} 255\n").into_bytes();
 +        for chunk in pixels.chunks_exact(4) {
 +            ppm.extend_from_slice(&[chunk[2], chunk[1], chunk[0]]);
-         }
++        }
 +        std::fs::write(format!("{dir}/touchbar-lecture.ppm"), ppm).unwrap();
 +    }
 +
@@ -11535,7 +11528,7 @@ index 4c0ae87..8d92ad9 100644
      }
  
      #[test]
-@@ -632,20 +2260,16 @@ mod tests {
+@@ -632,20 +2253,16 @@ mod tests {
              StockCapabilities::DISPLAY_BRIGHTNESS | StockCapabilities::KEYBOARD_BACKLIGHT,
          )
          .unwrap();
@@ -11566,7 +11559,7 @@ index 4c0ae87..8d92ad9 100644
          assert_eq!(reduced.action_at(contact, false), None);
      }
  
-@@ -682,7 +2306,7 @@ mod tests {
+@@ -682,7 +2299,7 @@ mod tests {
          assert!(
              normal
                  .iter()

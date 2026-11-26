@@ -1106,7 +1106,7 @@ index bbf979e..c18b127 100644
   * Accept from a caller-owned AF_UNIX SOCK_SEQPACKET listener. The returned
   * descriptor is close-on-exec and nonblocking. This function never creates,
 diff --git a/crates/t1-platform/src/ffi.rs b/crates/t1-platform/src/ffi.rs
-index c1a679a..288db7a 100644
+index c1a679a..43c346f 100644
 --- a/crates/t1-platform/src/ffi.rs
 +++ b/crates/t1-platform/src/ffi.rs
 @@ -320,6 +320,12 @@ unsafe extern "C" {
@@ -1122,7 +1122,22 @@ index c1a679a..288db7a 100644
      fn t1_seqpacket_listener_ready(listener_descriptor: c_int, ready: *mut c_int) -> c_int;
      #[cfg(feature = "seqpacket")]
      fn t1_seqpacket_accept(listener_descriptor: c_int, client_descriptor: *mut c_int) -> c_int;
-@@ -1458,6 +1464,15 @@ pub(super) fn effective_group_is_root_for_test() -> bool {
+@@ -419,11 +425,13 @@ unsafe extern "C" {
+         ready_inputs: *mut u32,
+     ) -> c_int;
+     #[cfg(feature = "touchbar-io")]
+-    fn t1_touchbar_wait_events(
++    fn t1_touchbar_wait_events_aux(
+         digitizer_descriptor: c_int,
+         fn_descriptor: c_int,
+         client_descriptor: c_int,
+         client_interest: u32,
++        aux_descriptor: c_int,
++        aux_events: c_int,
+         timeout_ms: u32,
+         ready_events: *mut u32,
+     ) -> c_int;
+@@ -1458,6 +1466,15 @@ pub(super) fn effective_group_is_root_for_test() -> bool {
      unsafe { c_getegid() == 0 }
  }
  
@@ -1138,11 +1153,47 @@ index c1a679a..288db7a 100644
  #[cfg(feature = "seqpacket")]
  pub(super) fn peer_closed(client: RawFd) -> (c_int, bool) {
      let mut peer_closed = 0;
+@@ -1774,17 +1791,21 @@ pub(super) fn wait_touchbar_events(
+     function: RawFd,
+     client: RawFd,
+     client_interest: u32,
++    aux: RawFd,
++    aux_events: c_int,
+     timeout_ms: u32,
+ ) -> (c_int, u32) {
+     let mut ready = 0;
+     // SAFETY: all borrowed descriptors remain open and `ready` remains
+     // writable for the call. The native boundary retains no descriptor.
+     let status = unsafe {
+-        t1_touchbar_wait_events(
++        t1_touchbar_wait_events_aux(
+             digitizer,
+             function,
+             client,
+             client_interest,
++            aux,
++            aux_events,
+             timeout_ms,
+             &raw mut ready,
+         )
 diff --git a/crates/t1-platform/src/seqpacket.rs b/crates/t1-platform/src/seqpacket.rs
-index 8ce6a4b..ba3f938 100644
+index 8ce6a4b..5caac44 100644
 --- a/crates/t1-platform/src/seqpacket.rs
 +++ b/crates/t1-platform/src/seqpacket.rs
-@@ -365,6 +365,18 @@ impl<'fd> SeqPacketClient<'fd> {
+@@ -277,6 +277,12 @@ impl SystemdSeqPacketListener {
+         Ok(ready)
+     }
+ 
++    /// Borrows the listening descriptor so callers can wait for a client.
++    #[must_use]
++    pub fn descriptor(&self) -> BorrowedFd<'_> {
++        self.descriptor.as_fd()
++    }
++
+     /// Borrows the validated listener for nonblocking acceptance.
+     #[must_use]
+     pub fn listener(&self) -> SeqPacketListener<'_> {
+@@ -365,6 +371,18 @@ impl<'fd> SeqPacketClient<'fd> {
          Ok(peer_closed)
      }
  
@@ -1183,6 +1234,86 @@ index 23e9591..8db767e 100644
              keyboard: discover_unique(led_root, is_keyboard_backlight).ok(),
          }
      }
+diff --git a/crates/t1-platform/src/touchbar_io.rs b/crates/t1-platform/src/touchbar_io.rs
+index 1f1c65d..09b3186 100644
+--- a/crates/t1-platform/src/touchbar_io.rs
++++ b/crates/t1-platform/src/touchbar_io.rs
+@@ -15,6 +15,9 @@ const DIGITIZER_READY: u32 = 1;
+ const FN_READY: u32 = 2;
+ const CLIENT_READABLE: u32 = 4;
+ const CLIENT_WRITABLE: u32 = 8;
++const AUX_READY: u32 = 16;
++/// Native `POLLIN` mask for an auxiliary descriptor passed to [`wait_events`].
++pub const POLL_READABLE: i32 = 0x001;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum TouchBarIoError {
+@@ -236,6 +239,8 @@ pub struct ReadyEvents {
+     pub inputs: ReadyInputs,
+     pub client_readable: bool,
+     pub client_writable: bool,
++    /// The optional auxiliary descriptor is ready, errored or hung up.
++    pub aux: bool,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -271,18 +276,25 @@ pub fn wait_inputs(
+     }
+ }
+ 
+-/// Waits for hardware input and optional renderer socket readiness together.
++/// Waits for hardware input, optional renderer socket readiness and one
++/// optional auxiliary descriptor (with its native `poll(2)` event mask, such as
++/// a listening socket or an sd-login monitor) together.
+ ///
+ /// # Errors
+ ///
+ /// Returns [`TouchBarIoError`] if polling fails, a hardware device closes, or
+-/// the optional client has no requested readiness interest.
++/// the optional client or auxiliary descriptor has no requested interest.
+ pub fn wait_events(
+     digitizer: &TouchBarDigitizer,
+     function: &TouchBarFnInput,
+     client: Option<(BorrowedFd<'_>, ClientInterest)>,
++    aux: Option<(BorrowedFd<'_>, i32)>,
+     timeout_ms: u32,
+ ) -> Result<EventWait, TouchBarIoError> {
++    let (aux_descriptor, aux_events) = match aux {
++        Some((descriptor, events)) => (descriptor.as_raw_fd(), events),
++        None => (-1, 0),
++    };
+     let (client_descriptor, client_interest) = match client {
+         Some((descriptor, interest)) => {
+             let mut bits = 0;
+@@ -301,12 +313,19 @@ pub fn wait_events(
+         function.descriptor.as_raw_fd(),
+         client_descriptor,
+         client_interest,
++        aux_descriptor,
++        aux_events,
+         timeout_ms,
+     );
+     match NativeStatus::from_status(status)? {
+         NativeStatus::Complete
+             if ready != 0
+-                && ready & !(DIGITIZER_READY | FN_READY | CLIENT_READABLE | CLIENT_WRITABLE)
++                && ready
++                    & !(DIGITIZER_READY
++                        | FN_READY
++                        | CLIENT_READABLE
++                        | CLIENT_WRITABLE
++                        | AUX_READY)
+                     == 0 =>
+         {
+             Ok(EventWait::Ready(ReadyEvents {
+@@ -316,6 +335,7 @@ pub fn wait_events(
+                 },
+                 client_readable: ready & CLIENT_READABLE != 0,
+                 client_writable: ready & CLIENT_WRITABLE != 0,
++                aux: ready & AUX_READY != 0,
+             }))
+         }
+         NativeStatus::Complete | NativeStatus::Resync => Err(TouchBarIoError::Unknown),
 diff --git a/crates/t1-touchbar-hw/c/t1_touchbar_digitizer.c b/crates/t1-touchbar-hw/c/t1_touchbar_digitizer.c
 index 9746a85..258f07c 100644
 --- a/crates/t1-touchbar-hw/c/t1_touchbar_digitizer.c
@@ -1539,6 +1670,323 @@ index 9c957bb..54707fb 100644
  }
  
  static enum t1_touchbar_io_status validate_keyboard(int descriptor)
+diff --git a/crates/t1-touchbar-hw/c/t1_touchbar_io.c b/crates/t1-touchbar-hw/c/t1_touchbar_io.c
+index f3d7654..6eedce4 100644
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_io.c
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_io.c
+@@ -137,30 +137,53 @@ enum t1_touchbar_io_status t1_touchbar_wait_events(
+ 	int digitizer_descriptor, int fn_descriptor, int client_descriptor,
+ 	uint32_t client_interest, unsigned int timeout_ms,
+ 	uint32_t *ready_events)
++{
++	return t1_touchbar_wait_events_aux(digitizer_descriptor, fn_descriptor,
++					   client_descriptor, client_interest,
++					   -1, 0, timeout_ms, ready_events);
++}
++
++enum t1_touchbar_io_status t1_touchbar_wait_events_aux(
++	int digitizer_descriptor, int fn_descriptor, int client_descriptor,
++	uint32_t client_interest, int aux_descriptor, int aux_events,
++	unsigned int timeout_ms, uint32_t *ready_events)
+ {
+ 	const uint32_t client_mask = T1_TOUCHBAR_CLIENT_READABLE |
+ 		T1_TOUCHBAR_CLIENT_WRITABLE;
+-	struct pollfd watched[3] = {
++	struct pollfd watched[4] = {
+ 		{ .fd = digitizer_descriptor, .events = POLLIN },
+ 		{ .fd = fn_descriptor, .events = POLLIN },
+ 		{ .fd = client_descriptor },
++		{ .fd = aux_descriptor },
+ 	};
+ 	enum t1_touchbar_io_status status;
+ 	short client_poll_events = 0;
++	nfds_t count = 2;
+ 
+ 	if (digitizer_descriptor < 0 || fn_descriptor < 0 ||
+ 	    client_descriptor < -1 || ready_events == NULL ||
+ 	    (client_interest & ~client_mask) != 0 ||
+-	    ((client_descriptor == -1) != (client_interest == 0)))
++	    ((client_descriptor == -1) != (client_interest == 0)) ||
++	    aux_descriptor < -1 ||
++	    ((aux_descriptor == -1) != (aux_events == 0)) ||
++	    (aux_events & ~(POLLIN | POLLOUT | POLLPRI)) != 0)
+ 		return T1_TOUCHBAR_IO_ERROR_ARGUMENT;
+ 	if ((client_interest & T1_TOUCHBAR_CLIENT_READABLE) != 0)
+ 		client_poll_events |= POLLIN;
+ 	if ((client_interest & T1_TOUCHBAR_CLIENT_WRITABLE) != 0)
+ 		client_poll_events |= POLLOUT;
+ 	watched[2].events = client_poll_events;
++	if (client_descriptor == -1) {
++		/* poll() skips negative descriptors, keeping the slots fixed. */
++		watched[2].events = 0;
++	}
++	watched[3].events = (short)aux_events;
++	if (aux_descriptor != -1)
++		count = 4;
++	else if (client_descriptor != -1)
++		count = 3;
+ 	*ready_events = 0;
+-	status = poll_descriptors(watched, client_descriptor == -1 ? 2 : 3,
+-				  timeout_ms);
++	status = poll_descriptors(watched, count, timeout_ms);
+ 	if (status != T1_TOUCHBAR_IO_OK)
+ 		return status;
+ 	status = validate_input(&watched[0]);
+@@ -183,6 +206,12 @@ enum t1_touchbar_io_status t1_touchbar_wait_events(
+ 		if ((watched[2].revents & (POLLERR | POLLHUP)) != 0)
+ 			*ready_events |= client_interest;
+ 	}
++	if (aux_descriptor != -1) {
++		if ((watched[3].revents & POLLNVAL) != 0)
++			return T1_TOUCHBAR_IO_ERROR_IO;
++		if ((watched[3].revents & (aux_events | POLLERR | POLLHUP)) != 0)
++			*ready_events |= T1_TOUCHBAR_AUX_READY;
++	}
+ 	return *ready_events == 0 ? T1_TOUCHBAR_IO_ERROR_IO :
+ 		T1_TOUCHBAR_IO_OK;
+ }
+diff --git a/crates/t1-touchbar-hw/c/t1_touchbar_io.h b/crates/t1-touchbar-hw/c/t1_touchbar_io.h
+index e511b5c..816bdf9 100644
+--- a/crates/t1-touchbar-hw/c/t1_touchbar_io.h
++++ b/crates/t1-touchbar-hw/c/t1_touchbar_io.h
+@@ -28,6 +28,7 @@ enum t1_touchbar_io_status t1_touchbar_wait_readable(
+ #define T1_TOUCHBAR_INPUT_FN_READY UINT32_C(2)
+ #define T1_TOUCHBAR_CLIENT_READABLE UINT32_C(4)
+ #define T1_TOUCHBAR_CLIENT_WRITABLE UINT32_C(8)
++#define T1_TOUCHBAR_AUX_READY UINT32_C(16)
+ 
+ /* Polls both input sources together without reading either one. */
+ enum t1_touchbar_io_status t1_touchbar_wait_inputs(
+@@ -40,6 +41,14 @@ enum t1_touchbar_io_status t1_touchbar_wait_events(
+ 	uint32_t client_interest, unsigned int timeout_ms,
+ 	uint32_t *ready_events);
+ 
++/* Same, plus one optional auxiliary descriptor (-1 with zero events when
++ * absent), such as a listening socket or an sd-login monitor. Its readiness,
++ * error or hangup is reported as T1_TOUCHBAR_AUX_READY. */
++enum t1_touchbar_io_status t1_touchbar_wait_events_aux(
++	int digitizer_descriptor, int fn_descriptor, int client_descriptor,
++	uint32_t client_interest, int aux_descriptor, int aux_events,
++	unsigned int timeout_ms, uint32_t *ready_events);
++
+ /* Returns one of the fixed, payload-free status descriptions. */
+ const char *t1_touchbar_io_status_name(enum t1_touchbar_io_status status);
+ 
+diff --git a/crates/t1-touchbar-hw/c/test_t1_touchbar_io.c b/crates/t1-touchbar-hw/c/test_t1_touchbar_io.c
+index abca296..42a8e1c 100644
+--- a/crates/t1-touchbar-hw/c/test_t1_touchbar_io.c
++++ b/crates/t1-touchbar-hw/c/test_t1_touchbar_io.c
+@@ -7,6 +7,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <linux/input.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -238,6 +239,56 @@ static void test_combined_event_poll(void)
+ 	EXPECT_TRUE(close(fn[0]) == 0);
+ }
+ 
++static void test_auxiliary_event_poll(void)
++{
++	int digitizer[2];
++	int fn[2];
++	int aux[2];
++	uint32_t ready = UINT32_MAX;
++	uint8_t byte = 0x5a;
++
++	EXPECT_TRUE(pipe2(digitizer, O_CLOEXEC | O_NONBLOCK) == 0);
++	EXPECT_TRUE(pipe2(fn, O_CLOEXEC | O_NONBLOCK) == 0);
++	EXPECT_TRUE(pipe2(aux, O_CLOEXEC | O_NONBLOCK) == 0);
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_IDLE);
++	EXPECT_TRUE(ready == 0);
++	write_complete(aux[1], &byte, sizeof(byte));
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_OK);
++	EXPECT_TRUE(ready == T1_TOUCHBAR_AUX_READY);
++	write_complete(digitizer[1], &byte, sizeof(byte));
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_OK);
++	EXPECT_TRUE(ready == (T1_TOUCHBAR_INPUT_DIGITIZER_READY |
++			      T1_TOUCHBAR_AUX_READY));
++	EXPECT_TRUE(read(aux[0], &byte, sizeof(byte)) == 1);
++	EXPECT_TRUE(read(digitizer[0], &byte, sizeof(byte)) == 1);
++	/* the auxiliary slot is independent of the client slot */
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_IDLE);
++	EXPECT_TRUE(close(aux[1]) == 0);
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_OK);
++	EXPECT_TRUE(ready == T1_TOUCHBAR_AUX_READY);
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, aux[0], 0, 0,
++			    &ready) == T1_TOUCHBAR_IO_ERROR_ARGUMENT);
++	EXPECT_TRUE(t1_touchbar_wait_events_aux(
++			    digitizer[0], fn[0], -1, 0, -1, POLLIN, 0,
++			    &ready) == T1_TOUCHBAR_IO_ERROR_ARGUMENT);
++	EXPECT_TRUE(close(aux[0]) == 0);
++	EXPECT_TRUE(close(digitizer[0]) == 0);
++	EXPECT_TRUE(close(digitizer[1]) == 0);
++	EXPECT_TRUE(close(fn[0]) == 0);
++	EXPECT_TRUE(close(fn[1]) == 0);
++}
++
+ static struct input_event input_event(uint16_t type, uint16_t code, int value)
+ {
+ 	struct input_event event;
+@@ -387,6 +438,7 @@ int main(void)
+ 	test_poll_and_digitizer_reports();
+ 	test_combined_input_poll();
+ 	test_combined_event_poll();
++	test_auxiliary_event_poll();
+ 	test_fn_edges();
+ 	test_uinput_key_allowlist();
+ 	test_tracked_keys_are_released_during_cleanup();
+diff --git a/crates/t1-touchbar-hw/src/service.rs b/crates/t1-touchbar-hw/src/service.rs
+index 7ae7689..c892a6b 100644
+--- a/crates/t1-touchbar-hw/src/service.rs
++++ b/crates/t1-touchbar-hw/src/service.rs
+@@ -13,8 +13,8 @@ use t1_platform::seqpacket::{
+ use t1_platform::system_brightness::{BrightnessKind, BrightnessStep, SystemBrightnessControls};
+ use t1_platform::touchbar_drm::{TouchBarDamageRectangle, TouchBarDisplay, TouchBarDrmError};
+ use t1_platform::touchbar_io::{
+-    ClientInterest, DigitizerRead, EventWait, FnRead, ReadyInputs, TouchBarDigitizer,
+-    TouchBarFnInput, TouchBarKey, TouchBarKeyboard, wait_events,
++    ClientInterest, DigitizerRead, EventWait, FnRead, POLL_READABLE, ReadyEvents, ReadyInputs,
++    TouchBarDigitizer, TouchBarFnInput, TouchBarKey, TouchBarKeyboard, wait_events,
+ };
+ use t1_platform::touchbar_session::{
+     SessionBrightnessKind, SessionRevalidation, TouchBarSessionWatch,
+@@ -32,8 +32,14 @@ use crate::wire::{
+ };
+ 
+ const SOCKET_PATH: &std::ffi::CStr = c"/run/t1bridge/touchbar.sock";
+-const INPUT_WAIT_MS: u32 = 10;
+-const SESSION_REVALIDATE_INTERVAL: Duration = Duration::from_millis(50);
++/// Longest sleep without a renderer: the listening socket wakes the loop, this
++/// is only a safety net.
++const IDLE_WAIT_MS: u32 = 1_000;
++/// Seat changes wake the loop through the sd-login monitor; this periodic
++/// revalidation is only a safety net behind it.
++const SESSION_REVALIDATE_INTERVAL: Duration = Duration::from_secs(1);
++/// Wait used while sd-login asks for a deadline or its monitor is unavailable.
++const SESSION_MONITOR_FALLBACK_MS: u32 = 50;
+ const BRIGHTNESS_ACTION_INTERVAL: Duration = Duration::from_millis(20);
+ const MAX_INPUT_DRAIN: usize = 32;
+ const BASE_SERVICE_FEATURES: FeatureBits = FeatureBits::from_bits(
+@@ -300,6 +306,7 @@ impl Connection {
+ /// # Errors
+ ///
+ /// Returns only redaction-safe, static failure categories.
++#[allow(clippy::too_many_lines)]
+ pub fn run() -> Result<(), ServiceError> {
+     let listen_pid = env::var("LISTEN_PID").map_err(|_| ServiceError::Activation)?;
+     let listen_fds = env::var("LISTEN_FDS").map_err(|_| ServiceError::Activation)?;
+@@ -328,8 +335,12 @@ pub fn run() -> Result<(), ServiceError> {
+     let mut connection: Option<Connection> = None;
+     let mut receive_buffer = vec![0_u8; MAX_PACKET_LENGTH];
+ 
++    let mut session_signalled = false;
++
+     loop {
+-        if connection.is_some() && last_session_check.elapsed() >= SESSION_REVALIDATE_INTERVAL {
++        if connection.is_some()
++            && (session_signalled || last_session_check.elapsed() >= SESSION_REVALIDATE_INTERVAL)
++        {
+             last_session_check = Instant::now();
+             if !matches!(session.refresh(), Ok(SessionRevalidation::Retained)) {
+                 revoke(
+@@ -396,9 +407,17 @@ pub fn run() -> Result<(), ServiceError> {
+             last_session_check = Instant::now();
+         }
+ 
+-        let ready = wait_for_service_events(&digitizer, &function, connection.as_ref())?;
++        let ready = wait_for_service_events(
++            &digitizer,
++            &function,
++            connection.as_ref(),
++            &listener,
++            &mut session,
++            last_session_check,
++        )?;
++        session_signalled = connection.is_some() && ready.aux;
+         process_input(
+-            ready,
++            ready.inputs,
+             &mut digitizer,
+             &mut function,
+             &mut input_state,
+@@ -409,22 +428,59 @@ pub fn run() -> Result<(), ServiceError> {
+     }
+ }
+ 
++/// Sleeps until hardware input, renderer socket readiness, or the auxiliary
++/// source: the listening socket while no renderer is connected, the sd-login
++/// seat monitor while one is. No fixed-rate polling while idle.
+ fn wait_for_service_events(
+     digitizer: &TouchBarDigitizer,
+     function: &TouchBarFnInput,
+     connection: Option<&Connection>,
+-) -> Result<ReadyInputs, ServiceError> {
++    listener: &SystemdSeqPacketListener,
++    session: &mut TouchBarSessionWatch,
++    last_session_check: Instant,
++) -> Result<ReadyEvents, ServiceError> {
+     let client = connection.map(|active| {
+         (
+             active.descriptor.as_fd(),
+             client_interest(active.control.is_some(), active.input.is_some()),
+         )
+     });
+-    match wait_events(digitizer, function, client, INPUT_WAIT_MS)
++    let (aux, timeout_ms) = if connection.is_some() {
++        let until_check = SESSION_REVALIDATE_INTERVAL.saturating_sub(last_session_check.elapsed());
++        let until_check_ms = u32::try_from(until_check.as_millis())
++            .unwrap_or(u32::MAX)
++            .saturating_add(1);
++        match session.poll_source() {
++            Ok(source) => {
++                let timeout_ms = if source.timeout_monotonic_usec().is_some() {
++                    until_check_ms.min(SESSION_MONITOR_FALLBACK_MS)
++                } else {
++                    until_check_ms
++                };
++                let aux = Some((source.descriptor(), source.events()));
++                return wait(digitizer, function, client, aux, timeout_ms);
++            }
++            // The next revalidation reports the revoked admission.
++            Err(_) => (None, SESSION_MONITOR_FALLBACK_MS),
++        }
++    } else {
++        (Some((listener.descriptor(), POLL_READABLE)), IDLE_WAIT_MS)
++    };
++    wait(digitizer, function, client, aux, timeout_ms)
++}
++
++fn wait(
++    digitizer: &TouchBarDigitizer,
++    function: &TouchBarFnInput,
++    client: Option<(std::os::fd::BorrowedFd<'_>, ClientInterest)>,
++    aux: Option<(std::os::fd::BorrowedFd<'_>, i32)>,
++    timeout_ms: u32,
++) -> Result<ReadyEvents, ServiceError> {
++    match wait_events(digitizer, function, client, aux, timeout_ms)
+         .map_err(|_| ServiceError::Input)?
+     {
+-        EventWait::Ready(events) => Ok(events.inputs),
+-        EventWait::Idle => Ok(ReadyInputs::default()),
++        EventWait::Ready(events) => Ok(events),
++        EventWait::Idle => Ok(ReadyEvents::default()),
+     }
+ }
+ 
 diff --git a/crates/t1-touchbar/Cargo.toml b/crates/t1-touchbar/Cargo.toml
 index 32669af..7b17037 100644
 --- a/crates/t1-touchbar/Cargo.toml
@@ -1580,7 +2028,7 @@ index 0000000..58058cd
 +    }
 +}
 diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
-index 90cead9..6567dac 100644
+index 90cead9..c09d25f 100644
 --- a/crates/t1-touchbar/src/builtin_renderer.rs
 +++ b/crates/t1-touchbar/src/builtin_renderer.rs
 @@ -18,13 +18,18 @@ use t1_touchbar_hw::wire::{
@@ -1592,9 +2040,9 @@ index 90cead9..6567dac 100644
 +    DesktopAction, DesktopCapabilities, DesktopProvider, DesktopState, OutputKind,
 +};
  use crate::framebuffer::Xrgb8888Frame;
-+use crate::stock_art::AppIcon;
  use crate::gesture::{DisplayContact, GestureEngine, GestureSettings};
  use crate::overlay_state::{OverlayState, OverlayWatcher};
++use crate::stock_art::AppIcon;
  use crate::stock_slice::{
 -    FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
 +    AudioOutput, FunctionKey, Page, StepDirection, StockAction, StockBar, StockCapabilities,
@@ -1716,7 +2164,16 @@ index 90cead9..6567dac 100644
      touch_id: TouchIdOverlay,
      overlay_state: Option<OverlayState>,
      overlay_visual_state: Option<OverlayState>,
-@@ -390,6 +461,23 @@ impl RendererSession {
+@@ -354,6 +425,8 @@ struct RendererSession {
+     now: Duration,
+     input: InputInterpreter,
+     frame: RendererFrame,
++    /// Pixels of the last frame handed to the service (empty: next one is full).
++    presented: Vec<u8>,
+     registered: bool,
+     dirty: bool,
+     in_flight: Option<InFlightFrame>,
+@@ -390,6 +463,23 @@ impl RendererSession {
              pending_desktop_state: None,
              display_off: false,
              levels: StockLevels::default(),
@@ -1740,7 +2197,15 @@ index 90cead9..6567dac 100644
              touch_id,
              overlay_state: None,
              overlay_visual_state: None,
-@@ -472,6 +560,9 @@ impl RendererSession {
+@@ -406,6 +496,7 @@ impl RendererSession {
+             input,
+             frame,
+             registered: false,
++            presented: Vec::new(),
+             dirty: true,
+             in_flight: None,
+             next_frame_id: FIRST_FRAME_ID,
+@@ -472,6 +563,9 @@ impl RendererSession {
                  }
                  let outcome = self.observe_input(frame)?;
                  self.dirty |= outcome.redraw;
@@ -1750,27 +2215,41 @@ index 90cead9..6567dac 100644
                  for action in outcome.actions {
                      self.dispatch(action, connection, provider)?;
                  }
-@@ -636,6 +727,9 @@ impl RendererSession {
+@@ -498,6 +592,7 @@ impl RendererSession {
+         match pending {
+             PendingRequest::Register if !self.registered => {
+                 self.registered = true;
++                self.presented.clear();
+                 self.submit_if_ready(connection)
+             }
+             PendingRequest::Submit { frame_id } => {
+@@ -636,6 +731,12 @@ impl RendererSession {
          }
          match action {
              StockAction::StepDisplayBrightness(direction) => {
-+                self.levels.display_brightness =
-+                    step_level(self.levels.display_brightness, direction, BRIGHTNESS_STEP_PERCENT);
++                self.levels.display_brightness = step_level(
++                    self.levels.display_brightness,
++                    direction,
++                    BRIGHTNESS_STEP_PERCENT,
++                );
 +                self.hold_local_levels();
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -648,6 +742,9 @@ impl RendererSession {
+@@ -648,6 +749,12 @@ impl RendererSession {
                  )
              }
              StockAction::StepKeyboardBacklight(direction) => {
-+                self.levels.keyboard_backlight =
-+                    step_level(self.levels.keyboard_backlight, direction, BRIGHTNESS_STEP_PERCENT);
++                self.levels.keyboard_backlight = step_level(
++                    self.levels.keyboard_backlight,
++                    direction,
++                    BRIGHTNESS_STEP_PERCENT,
++                );
 +                self.hold_local_levels();
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -661,7 +758,7 @@ impl RendererSession {
+@@ -661,7 +768,7 @@ impl RendererSession {
              }
              StockAction::ToggleMute => {
                  self.levels.muted = !self.levels.muted;
@@ -1779,7 +2258,7 @@ index 90cead9..6567dac 100644
                  dispatch_desktop(provider, DesktopAction::ToggleMute);
                  Ok(())
              }
-@@ -672,7 +769,7 @@ impl RendererSession {
+@@ -672,7 +779,7 @@ impl RendererSession {
                      StepDirection::Up => current.saturating_add(VOLUME_STEP_PERCENT).min(100),
                  };
                  self.levels.volume = Some(value);
@@ -1788,7 +2267,7 @@ index 90cead9..6567dac 100644
                  dispatch_desktop(provider, DesktopAction::SetVolume(value));
                  Ok(())
              }
-@@ -681,6 +778,8 @@ impl RendererSession {
+@@ -681,6 +788,8 @@ impl RendererSession {
                  Ok(())
              }
              StockAction::MediaPlayPause => {
@@ -1797,7 +2276,7 @@ index 90cead9..6567dac 100644
                  dispatch_desktop(provider, DesktopAction::MediaPlayPause);
                  Ok(())
              }
-@@ -688,6 +787,111 @@ impl RendererSession {
+@@ -688,6 +797,111 @@ impl RendererSession {
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1909,16 +2388,47 @@ index 90cead9..6567dac 100644
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -745,6 +949,8 @@ impl RendererSession {
+@@ -718,6 +932,19 @@ impl RendererSession {
+             return Ok(());
+         }
+         self.render()?;
++        // Unchanged pixels (a sample that moves no pixel, an equal redraw) are
++        // not sent: no copy to the panel, no USB transfer.
++        let Some(damage) = frame_damage(
++            &self.presented,
++            self.frame.as_mut_slice(),
++            self.stride,
++            self.dimensions,
++        ) else {
++            self.dirty = false;
++            return Ok(());
++        };
++        self.presented.clear();
++        self.presented.extend_from_slice(self.frame.as_mut_slice());
+         let frame_id = self.take_frame_id();
+         let request_id = self.allocate_request(PendingRequest::Submit { frame_id })?;
+         let message = Envelope {
+@@ -725,7 +952,7 @@ impl RendererSession {
+             message: ClientMessage::SubmitFrame(SubmitFrame {
+                 buffer_id: BUFFER_ID,
+                 frame_id,
+-                damage: Vec::new(),
++                damage,
+             }),
+         };
+         if let Err(error) = connection.send_request(&message, Some(self.dimensions), None) {
+@@ -745,6 +972,10 @@ impl RendererSession {
              self.frame.as_mut_slice().fill(0);
              return Ok(());
          }
-+        let touch_view = (self.overlay_opacity > 0).then(|| self.touch_view()).flatten();
++        let touch_view = (self.overlay_opacity > 0)
++            .then(|| self.touch_view())
++            .flatten();
 +        let call_seconds = self.call_seconds(self.now);
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -754,7 +960,20 @@ impl RendererSession {
+@@ -754,7 +985,20 @@ impl RendererSession {
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
          self.stock
@@ -1940,7 +2450,7 @@ index 90cead9..6567dac 100644
              .map_err(|_| BuiltinRendererError::Frame)?;
          if self.overlay_opacity > 0 {
              let left = self.stock.escape_right();
-@@ -777,6 +996,9 @@ impl RendererSession {
+@@ -777,6 +1021,9 @@ impl RendererSession {
                      .map_err(|_| BuiltinRendererError::Frame)?;
              }
          }
@@ -1950,7 +2460,7 @@ index 90cead9..6567dac 100644
          self.touch_id
              .render_with_progress(
                  &mut frame,
-@@ -793,6 +1015,9 @@ impl RendererSession {
+@@ -793,6 +1040,9 @@ impl RendererSession {
              return;
          }
          let state_changed = self.overlay_state != state;
@@ -1960,7 +2470,7 @@ index 90cead9..6567dac 100644
          self.overlay_state = state;
          self.enrollment_progress = progress;
          self.enrollment_progress_start = self.enrollment_progress_visual;
-@@ -832,6 +1057,12 @@ impl RendererSession {
+@@ -832,6 +1082,12 @@ impl RendererSession {
          self.now = now;
          self.advance_overlay_fade(now);
          self.advance_enrollment_progress(now);
@@ -1973,7 +2483,7 @@ index 90cead9..6567dac 100644
          if !self.display_off
              && !self.input.wait_for_touch_release
              && let Some(action) = self.input.take_repeat(now)
-@@ -841,6 +1072,129 @@ impl RendererSession {
+@@ -841,6 +1097,129 @@ impl RendererSession {
          self.submit_if_ready(connection)
      }
  
@@ -2103,7 +2613,7 @@ index 90cead9..6567dac 100644
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -888,7 +1242,161 @@ impl RendererSession {
+@@ -888,7 +1267,165 @@ impl RendererSession {
          self.dirty = true;
      }
  
@@ -2169,8 +2679,11 @@ index 90cead9..6567dac 100644
 +        let page = self.stock.page();
 +        if self.input.is_idle() {
 +            if self.levels.call.is_some() {
-+                let replaceable = matches!(page, Page::Main | Page::Volume | Page::Lights | Page::System | Page::Power)
-+                    && !(page != Page::Main && now.saturating_sub(self.page_touched_at) < PAGE_TIMEOUT);
++                let replaceable = matches!(
++                    page,
++                    Page::Main | Page::Volume | Page::Lights | Page::System | Page::Power
++                ) && !(page != Page::Main
++                    && now.saturating_sub(self.page_touched_at) < PAGE_TIMEOUT);
 +                if !self.call_dismissed && replaceable {
 +                    self.set_page(Page::Call);
 +                }
@@ -2188,8 +2701,9 @@ index 90cead9..6567dac 100644
 +    }
 +
 +    fn call_seconds(&self, now: Duration) -> u32 {
-+        self.call_started_at
-+            .map_or(0, |start| u32::try_from(now.saturating_sub(start).as_secs()).unwrap_or(u32::MAX))
++        self.call_started_at.map_or(0, |start| {
++            u32::try_from(now.saturating_sub(start).as_secs()).unwrap_or(u32::MAX)
++        })
 +    }
 +
 +    /// Records the start and end of a call from a desktop state.
@@ -2265,7 +2779,7 @@ index 90cead9..6567dac 100644
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -898,12 +1406,16 @@ impl RendererSession {
+@@ -898,12 +1435,16 @@ impl RendererSession {
              }
              self.dirty = true;
          }
@@ -2288,7 +2802,7 @@ index 90cead9..6567dac 100644
              return Ok(());
          }
          if !self.input.is_idle() {
-@@ -930,17 +1442,67 @@ impl RendererSession {
+@@ -930,17 +1471,67 @@ impl RendererSession {
              self.dimensions.height(),
              capabilities,
          )
@@ -2359,7 +2873,7 @@ index 90cead9..6567dac 100644
      fn allocate_request(&mut self, kind: PendingRequest) -> Result<u32, BuiltinRendererError> {
          if self.pending.len() >= MAX_PENDING_REQUESTS {
              return Err(BuiltinRendererError::Protocol);
-@@ -960,6 +1522,233 @@ impl RendererSession {
+@@ -960,6 +1551,243 @@ impl RendererSession {
      }
  }
  
@@ -2401,7 +2915,10 @@ index 90cead9..6567dac 100644
 +    let dots_width = u32::from(tries) * (dot + TOUCH_DOT_GAP);
 +    let mut text_right = panel.x + panel.width;
 +    if live && tries > 0 && dots_width < panel.width {
-+        let mask: Vec<u8> = crate::stock_art::rounded_dot(dot).iter().map(|a| fade(*a)).collect();
++        let mask: Vec<u8> = crate::stock_art::rounded_dot(dot)
++            .iter()
++            .map(|a| fade(*a))
++            .collect();
 +        for index in 0..tries {
 +            let used = index >= tries.saturating_sub(view.misses);
 +            let color = match (used, view.state) {
@@ -2411,7 +2928,8 @@ index 90cead9..6567dac 100644
 +            };
 +            frame.blend_mask(
 +                Rectangle {
-+                    x: panel.x + panel.width - dots_width + u32::from(index) * (dot + TOUCH_DOT_GAP),
++                    x: panel.x + panel.width - dots_width
++                        + u32::from(index) * (dot + TOUCH_DOT_GAP),
 +                    y: (panel.height - dot) / 2,
 +                    width: dot,
 +                    height: dot,
@@ -2501,7 +3019,11 @@ index 90cead9..6567dac 100644
 +        match line.split_once('=') {
 +            Some(("ts", value)) => context.timestamp = value.parse().ok()?,
 +            Some(("label", value)) => {
-+                context.label = value.chars().filter(|ch| !ch.is_control()).take(200).collect();
++                context.label = value
++                    .chars()
++                    .filter(|ch| !ch.is_control())
++                    .take(200)
++                    .collect();
 +            }
 +            Some(("tries", value)) => context.tries = value.parse::<u8>().ok()?.min(10),
 +            Some(("timeout", value)) => {
@@ -2525,7 +3047,9 @@ index 90cead9..6567dac 100644
 +    }
 +    let cache = std::env::var_os("XDG_CACHE_HOME")
 +        .map(std::path::PathBuf::from)
-+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache")))?;
++        .or_else(|| {
++            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache"))
++        })?;
 +    Some(cache.join("t1bridge/apps"))
 +}
 +
@@ -2593,7 +3117,7 @@ index 90cead9..6567dac 100644
  const fn wire_step(direction: StepDirection) -> WireStepDirection {
      match direction {
          StepDirection::Down => WireStepDirection::Down,
-@@ -1018,6 +1807,8 @@ struct InputInterpreter {
+@@ -1018,6 +1846,8 @@ struct InputInterpreter {
      pressed: Option<StockAction>,
      repeat: Option<RepeatState>,
      suppress_tap: Option<StockAction>,
@@ -2602,7 +3126,7 @@ index 90cead9..6567dac 100644
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -1042,6 +1833,7 @@ impl InputInterpreter {
+@@ -1042,6 +1872,7 @@ impl InputInterpreter {
              pressed: None,
              repeat: None,
              suppress_tap: None,
@@ -2610,7 +3134,7 @@ index 90cead9..6567dac 100644
          })
      }
  
-@@ -1150,6 +1942,18 @@ impl InputInterpreter {
+@@ -1150,6 +1981,20 @@ impl InputInterpreter {
              {
                  continue;
              }
@@ -2621,7 +3145,9 @@ index 90cead9..6567dac 100644
 +            };
 +            if let Some(contact) = dragged {
 +                if let Some(action) = self.stock.drag_action_at(contact, self.fn_pressed) {
-+                    actions.retain(|queued| std::mem::discriminant(queued) != std::mem::discriminant(&action));
++                    actions.retain(|queued| {
++                        std::mem::discriminant(queued) != std::mem::discriminant(&action)
++                    });
 +                    actions.push(action);
 +                }
 +                continue;
@@ -2629,7 +3155,7 @@ index 90cead9..6567dac 100644
              let Some(action) = self.stock.action_for_gesture(gesture, self.fn_pressed) else {
                  continue;
              };
-@@ -1157,6 +1961,26 @@ impl InputInterpreter {
+@@ -1157,6 +2002,26 @@ impl InputInterpreter {
                  self.suppress_tap = None;
                  continue;
              }
@@ -2646,9 +3172,9 @@ index 90cead9..6567dac 100644
 +                    | StockAction::StepVolume(_)
 +            );
 +            let bounce = debounced
-+                && self
-+                    .last_tap
-+                    .is_some_and(|(last, at)| last == action && now.saturating_sub(at) < TAP_BOUNCE);
++                && self.last_tap.is_some_and(|(last, at)| {
++                    last == action && now.saturating_sub(at) < TAP_BOUNCE
++                });
 +            self.last_tap = Some((action, now));
 +            if bounce {
 +                continue;
@@ -2656,7 +3182,7 @@ index 90cead9..6567dac 100644
              if !actions.contains(&action) {
                  actions.push(action);
              }
-@@ -1230,7 +2054,24 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+@@ -1230,10 +2095,70 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
          | StockAction::StepVolume(_)
          | StockAction::MediaPrevious
          | StockAction::MediaPlayPause
@@ -2682,7 +3208,53 @@ index 90cead9..6567dac 100644
      })
  }
  
-@@ -1411,6 +2252,7 @@ mod tests {
++/// Damage of `current` against the previously presented pixels: `None` when
++/// nothing changed, an empty list (whole display) without a previous frame,
++/// otherwise the one rectangle bounding every changed pixel.
++fn frame_damage(
++    presented: &[u8],
++    current: &[u8],
++    stride: u32,
++    dimensions: DisplayDimensions,
++) -> Option<Vec<t1_touchbar_hw::frame_state::DamageRectangle>> {
++    const PIXEL: usize = 4;
++    if presented.len() != current.len() {
++        return Some(Vec::new());
++    }
++    let stride = usize::try_from(stride).ok()?;
++    let width = usize::try_from(dimensions.width()).ok()?;
++    let height = usize::try_from(dimensions.height()).ok()?;
++    let row = |y: usize| y * stride..y * stride + width * PIXEL;
++    let changed = |y: usize| presented[row(y)] != current[row(y)];
++    let top = (0..height).find(|&y| changed(y))?;
++    let bottom = (top..height).rev().find(|&y| changed(y)).unwrap_or(top);
++    let (mut left, mut right) = (width, 0);
++    for y in top..=bottom {
++        let (old, new) = (&presented[row(y)], &current[row(y)]);
++        if let Some(x) = (0..left).find(|&x| old[x * PIXEL..][..PIXEL] != new[x * PIXEL..][..PIXEL])
++        {
++            left = x;
++        }
++        if let Some(x) = (right..width)
++            .rev()
++            .find(|&x| old[x * PIXEL..][..PIXEL] != new[x * PIXEL..][..PIXEL])
++        {
++            right = x;
++        }
++    }
++    let to_u32 = |value: usize| u32::try_from(value).ok();
++    Some(vec![t1_touchbar_hw::frame_state::DamageRectangle {
++        x: to_u32(left)?,
++        y: to_u32(top)?,
++        width: to_u32(right.max(left) - left + 1)?,
++        height: to_u32(bottom - top + 1)?,
++    }])
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1411,6 +2336,7 @@ mod tests {
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -2690,7 +3262,7 @@ index 90cead9..6567dac 100644
          };
          session
              .set_desktop_state(state)
-@@ -1425,7 +2267,9 @@ mod tests {
+@@ -1425,7 +2351,9 @@ mod tests {
                  dimensions().height(),
                  StockCapabilities::DISPLAY_BRIGHTNESS
                      | StockCapabilities::AUDIO
@@ -2701,7 +3273,7 @@ index 90cead9..6567dac 100644
              )
              .unwrap()
          );
-@@ -1440,12 +2284,32 @@ mod tests {
+@@ -1440,12 +2368,40 @@ mod tests {
              StockBar::new(
                  dimensions().width(),
                  dimensions().height(),
@@ -2723,19 +3295,27 @@ index 90cead9..6567dac 100644
 +            ..DesktopState::default()
 +        };
 +        session.set_desktop_state(first).expect("first state");
-+        assert!(!session.stock.capabilities_contain(StockCapabilities::FULL_CHARGE));
++        assert!(
++            !session
++                .stock
++                .capabilities_contain(StockCapabilities::FULL_CHARGE)
++        );
 +        let later = DesktopState {
 +            full_charge: Some(false),
 +            ..first
 +        };
 +        session.set_desktop_state(later).expect("later state");
-+        assert!(session.stock.capabilities_contain(StockCapabilities::FULL_CHARGE));
++        assert!(
++            session
++                .stock
++                .capabilities_contain(StockCapabilities::FULL_CHARGE)
++        );
 +    }
 +
      #[test]
      fn unchanged_provider_state_corrects_optimistic_audio_levels() {
          let mut session = session();
-@@ -1454,6 +2318,7 @@ mod tests {
+@@ -1454,6 +2410,7 @@ mod tests {
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -2743,7 +3323,7 @@ index 90cead9..6567dac 100644
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2349,7 @@ mod tests {
+@@ -1484,6 +2441,7 @@ mod tests {
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -2751,24 +3331,63 @@ index 90cead9..6567dac 100644
          };
          session
              .set_desktop_state(state)
-@@ -1918,6 +2784,34 @@ mod tests {
+@@ -1918,6 +2876,79 @@ mod tests {
          );
      }
  
 +    #[test]
++    fn only_changed_pixels_are_sent_and_identical_frames_are_skipped() {
++        let dimensions = dimensions();
++        // stride wider than the row: padding bytes never count as damage
++        let stride = 130 * 4 + 8;
++        let previous = vec![0_u8; stride as usize * 20];
++        assert_eq!(frame_damage(&[], &previous, stride, dimensions), Some(Vec::new()));
++        assert_eq!(frame_damage(&previous, &previous, stride, dimensions), None);
++        let mut padded = previous.clone();
++        padded[130 * 4] = 1;
++        assert_eq!(frame_damage(&previous, &padded, stride, dimensions), None);
++        let mut current = previous.clone();
++        let pixel = |x: usize, y: usize| y * stride as usize + x * 4;
++        current[pixel(7, 3) + 2] = 9;
++        current[pixel(2, 11)] = 9;
++        current[pixel(40, 5) + 1] = 9;
++        assert_eq!(
++            frame_damage(&previous, &current, stride, dimensions),
++            Some(vec![t1_touchbar_hw::frame_state::DamageRectangle {
++                x: 2,
++                y: 3,
++                width: 39,
++                height: 9,
++            }])
++        );
++    }
++
++    #[test]
 +    fn bouncing_contacts_of_one_press_toggle_once_but_function_keys_repeat() {
 +        let dimensions = dimensions();
-+        let stock = StockBar::new(dimensions.width(), dimensions.height(), StockCapabilities::AUDIO).unwrap();
++        let stock = StockBar::new(
++            dimensions.width(),
++            dimensions.height(),
++            StockCapabilities::AUDIO,
++        )
++        .unwrap();
 +        let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
-+        let tap = |interpreter: &mut InputInterpreter, id: u8, at_ms: u64, x: u32, fn_pressed: bool| {
-+            interpreter
-+                .ingest(&input(at_ms * 1_000_000, fn_pressed, vec![contact(id, x, 10)]), None)
-+                .expect("press");
-+            interpreter
-+                .ingest(&input((at_ms + 40) * 1_000_000, fn_pressed, Vec::new()), None)
-+                .expect("release")
-+                .actions
-+        };
++        let tap =
++            |interpreter: &mut InputInterpreter, id: u8, at_ms: u64, x: u32, fn_pressed: bool| {
++                interpreter
++                    .ingest(
++                        &input(at_ms * 1_000_000, fn_pressed, vec![contact(id, x, 10)]),
++                        None,
++                    )
++                    .expect("press");
++                interpreter
++                    .ingest(
++                        &input((at_ms + 40) * 1_000_000, fn_pressed, Vec::new()),
++                        None,
++                    )
++                    .expect("release")
++                    .actions
++            };
 +        // mute key (native 1 542..1 682 → 92..100 of 130): one finger seen as three contacts, then a new press
 +        let mut mutes = 0;
 +        for (id, at_ms) in [(1, 0), (2, 120), (3, 260), (4, 900)] {
@@ -2779,14 +3398,20 @@ index 90cead9..6567dac 100644
 +        }
 +        assert_eq!(mutes, 2);
 +        // F1 twice in a row stays two key presses
-+        assert_eq!(tap(&mut interpreter, 5, 2_000, 15, true), [StockAction::Function(FunctionKey::F1)]);
-+        assert_eq!(tap(&mut interpreter, 6, 2_100, 15, true), [StockAction::Function(FunctionKey::F1)]);
++        assert_eq!(
++            tap(&mut interpreter, 5, 2_000, 15, true),
++            [StockAction::Function(FunctionKey::F1)]
++        );
++        assert_eq!(
++            tap(&mut interpreter, 6, 2_100, 15, true),
++            [StockAction::Function(FunctionKey::F1)]
++        );
 +    }
 +
      #[test]
      fn cancellation_on_press_deduplicates_contacts_and_never_repeats_on_release() {
          let active = Some(OverlayState::Authenticate);
-@@ -2042,7 +2936,7 @@ mod tests {
+@@ -2042,7 +3073,7 @@ mod tests {
      }
  
      #[test]
@@ -2795,7 +3420,7 @@ index 90cead9..6567dac 100644
          let dimensions = dimensions();
          let stock = StockBar::new(
              dimensions.width(),
-@@ -2051,37 +2945,16 @@ mod tests {
+@@ -2051,37 +3082,19 @@ mod tests {
          )
          .unwrap();
          let mut interpreter = InputInterpreter::new(dimensions, stock).unwrap();
@@ -2805,7 +3430,7 @@ index 90cead9..6567dac 100644
          interpreter
              .ingest_at(&input(1, false, vec![held]), None, Duration::ZERO)
              .unwrap();
--        assert_eq!(
+         assert_eq!(
 -            interpreter.take_repeat(HOLD_REPEAT_DELAY),
 -            Some(StockAction::StepDisplayBrightness(StepDirection::Down))
 -        );
@@ -2816,8 +3441,9 @@ index 90cead9..6567dac 100644
 -                    .unwrap()
 -            ),
 -            None
--        );
-+        assert_eq!(interpreter.pressed(), Some(StockAction::OpenPage(Page::Lights)));
++            interpreter.pressed(),
++            Some(StockAction::OpenPage(Page::Lights))
+         );
 +        assert_eq!(interpreter.take_repeat(HOLD_REPEAT_DELAY), None);
          assert_eq!(
              interpreter.take_repeat(HOLD_REPEAT_DELAY + HOLD_REPEAT_INTERVAL),

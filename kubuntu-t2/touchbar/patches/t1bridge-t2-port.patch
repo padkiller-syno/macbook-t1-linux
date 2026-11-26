@@ -1580,7 +1580,7 @@ index 0000000..58058cd
 +    }
 +}
 diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
-index 90cead9..ceea8a2 100644
+index 90cead9..9e6df87 100644
 --- a/crates/t1-touchbar/src/builtin_renderer.rs
 +++ b/crates/t1-touchbar/src/builtin_renderer.rs
 @@ -18,13 +18,18 @@ use t1_touchbar_hw::wire::{
@@ -1604,7 +1604,7 @@ index 90cead9..ceea8a2 100644
  use crate::touch_id_overlay::TouchIdOverlay;
  
  const BUFFER_ID: u32 = 1;
-@@ -33,13 +38,30 @@ const MAX_PENDING_REQUESTS: usize = 64;
+@@ -33,13 +38,32 @@ const MAX_PENDING_REQUESTS: usize = 64;
  const SEND_ATTEMPTS: usize = 64;
  const SEND_RETRY_DELAY: Duration = Duration::from_millis(2);
  const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(5);
@@ -1620,6 +1620,8 @@ index 90cead9..ceea8a2 100644
 +const LOCAL_LEVEL_GRACE: Duration = Duration::from_millis(1_200);
 +const GAUGE_EASE_INTERVAL: Duration = Duration::from_millis(16);
  const HOLD_REPEAT_DELAY: Duration = Duration::from_millis(350);
++/// Same tap again within this delay = a bounce of the digitizer, not a new press.
++const TAP_BOUNCE: Duration = Duration::from_millis(400);
  const HOLD_REPEAT_INTERVAL: Duration = Duration::from_millis(90);
  const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(150);
  const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
@@ -1635,7 +1637,7 @@ index 90cead9..ceea8a2 100644
  
  /// Static, redaction-safe failure from one hardware-service connection.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -71,7 +93,9 @@ impl std::error::Error for BuiltinRendererError {}
+@@ -71,7 +95,9 @@ impl std::error::Error for BuiltinRendererError {}
  
  /// Runs the built-in renderer and reconnects forever with capped backoff.
  pub fn run_forever(provider_path: Option<&Path>) {
@@ -1646,7 +1648,7 @@ index 90cead9..ceea8a2 100644
      let mut delay = INITIAL_RECONNECT_DELAY;
      loop {
          if let Err(error) = t1_platform::diagnostics::observe(
-@@ -125,7 +149,15 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
+@@ -125,7 +151,15 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
          if let Some(envelope) = connection.try_receive_service(Some(dimensions))? {
              session.handle_with_provider(envelope, &connection, provider)?;
          } else {
@@ -1663,7 +1665,7 @@ index 90cead9..ceea8a2 100644
          }
      }
  }
-@@ -305,6 +337,18 @@ fn desktop_stock_capabilities(state: DesktopState) -> StockCapabilities {
+@@ -305,6 +339,21 @@ fn desktop_stock_capabilities(state: DesktopState) -> StockCapabilities {
      if state.capabilities.contains(DesktopCapabilities::MEDIA) {
          capabilities = capabilities | StockCapabilities::MEDIA;
      }
@@ -1676,13 +1678,16 @@ index 90cead9..ceea8a2 100644
 +    if state.full_charge.is_some() {
 +        capabilities = capabilities | StockCapabilities::FULL_CHARGE;
 +    }
++    if state.theme.is_some() {
++        capabilities = capabilities | StockCapabilities::THEME;
++    }
 +    if state.no_camera_switch {
 +        capabilities = capabilities | StockCapabilities::NO_CAMERA_SWITCH;
 +    }
      capabilities
  }
  
-@@ -339,6 +383,26 @@ struct RendererSession {
+@@ -339,6 +388,26 @@ struct RendererSession {
      pending_desktop_state: Option<DesktopState>,
      display_off: bool,
      levels: StockLevels,
@@ -1709,7 +1714,7 @@ index 90cead9..ceea8a2 100644
      touch_id: TouchIdOverlay,
      overlay_state: Option<OverlayState>,
      overlay_visual_state: Option<OverlayState>,
-@@ -390,6 +454,23 @@ impl RendererSession {
+@@ -390,6 +459,23 @@ impl RendererSession {
              pending_desktop_state: None,
              display_off: false,
              levels: StockLevels::default(),
@@ -1733,7 +1738,7 @@ index 90cead9..ceea8a2 100644
              touch_id,
              overlay_state: None,
              overlay_visual_state: None,
-@@ -472,6 +553,9 @@ impl RendererSession {
+@@ -472,6 +558,9 @@ impl RendererSession {
                  }
                  let outcome = self.observe_input(frame)?;
                  self.dirty |= outcome.redraw;
@@ -1743,7 +1748,7 @@ index 90cead9..ceea8a2 100644
                  for action in outcome.actions {
                      self.dispatch(action, connection, provider)?;
                  }
-@@ -636,6 +720,9 @@ impl RendererSession {
+@@ -636,6 +725,9 @@ impl RendererSession {
          }
          match action {
              StockAction::StepDisplayBrightness(direction) => {
@@ -1753,7 +1758,7 @@ index 90cead9..ceea8a2 100644
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -648,6 +735,9 @@ impl RendererSession {
+@@ -648,6 +740,9 @@ impl RendererSession {
                  )
              }
              StockAction::StepKeyboardBacklight(direction) => {
@@ -1763,7 +1768,7 @@ index 90cead9..ceea8a2 100644
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -661,7 +751,7 @@ impl RendererSession {
+@@ -661,7 +756,7 @@ impl RendererSession {
              }
              StockAction::ToggleMute => {
                  self.levels.muted = !self.levels.muted;
@@ -1772,7 +1777,7 @@ index 90cead9..ceea8a2 100644
                  dispatch_desktop(provider, DesktopAction::ToggleMute);
                  Ok(())
              }
-@@ -672,7 +762,7 @@ impl RendererSession {
+@@ -672,7 +767,7 @@ impl RendererSession {
                      StepDirection::Up => current.saturating_add(VOLUME_STEP_PERCENT).min(100),
                  };
                  self.levels.volume = Some(value);
@@ -1781,7 +1786,7 @@ index 90cead9..ceea8a2 100644
                  dispatch_desktop(provider, DesktopAction::SetVolume(value));
                  Ok(())
              }
-@@ -681,6 +771,8 @@ impl RendererSession {
+@@ -681,6 +776,8 @@ impl RendererSession {
                  Ok(())
              }
              StockAction::MediaPlayPause => {
@@ -1790,7 +1795,7 @@ index 90cead9..ceea8a2 100644
                  dispatch_desktop(provider, DesktopAction::MediaPlayPause);
                  Ok(())
              }
-@@ -688,6 +780,105 @@ impl RendererSession {
+@@ -688,6 +785,111 @@ impl RendererSession {
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1887,6 +1892,12 @@ index 90cead9..ceea8a2 100644
 +                dispatch_desktop(provider, DesktopAction::SetPowerProfile(profile));
 +                Ok(())
 +            }
++            StockAction::SetTheme(theme) => {
++                self.levels.theme = Some(theme);
++                self.hold_local_levels();
++                dispatch_desktop(provider, DesktopAction::SetTheme(theme));
++                Ok(())
++            }
 +            StockAction::ToggleFullCharge => {
 +                self.levels.full_charge = self.levels.full_charge.map(|on| !on);
 +                self.hold_local_levels();
@@ -1896,7 +1907,7 @@ index 90cead9..ceea8a2 100644
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -745,6 +936,8 @@ impl RendererSession {
+@@ -745,6 +947,8 @@ impl RendererSession {
              self.frame.as_mut_slice().fill(0);
              return Ok(());
          }
@@ -1905,7 +1916,7 @@ index 90cead9..ceea8a2 100644
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -754,7 +947,20 @@ impl RendererSession {
+@@ -754,7 +958,20 @@ impl RendererSession {
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
          self.stock
@@ -1927,7 +1938,7 @@ index 90cead9..ceea8a2 100644
              .map_err(|_| BuiltinRendererError::Frame)?;
          if self.overlay_opacity > 0 {
              let left = self.stock.escape_right();
-@@ -777,6 +983,9 @@ impl RendererSession {
+@@ -777,6 +994,9 @@ impl RendererSession {
                      .map_err(|_| BuiltinRendererError::Frame)?;
              }
          }
@@ -1937,7 +1948,7 @@ index 90cead9..ceea8a2 100644
          self.touch_id
              .render_with_progress(
                  &mut frame,
-@@ -793,6 +1002,9 @@ impl RendererSession {
+@@ -793,6 +1013,9 @@ impl RendererSession {
              return;
          }
          let state_changed = self.overlay_state != state;
@@ -1947,7 +1958,7 @@ index 90cead9..ceea8a2 100644
          self.overlay_state = state;
          self.enrollment_progress = progress;
          self.enrollment_progress_start = self.enrollment_progress_visual;
-@@ -832,6 +1044,12 @@ impl RendererSession {
+@@ -832,6 +1055,12 @@ impl RendererSession {
          self.now = now;
          self.advance_overlay_fade(now);
          self.advance_enrollment_progress(now);
@@ -1960,7 +1971,7 @@ index 90cead9..ceea8a2 100644
          if !self.display_off
              && !self.input.wait_for_touch_release
              && let Some(action) = self.input.take_repeat(now)
-@@ -841,6 +1059,129 @@ impl RendererSession {
+@@ -841,6 +1070,129 @@ impl RendererSession {
          self.submit_if_ready(connection)
      }
  
@@ -2090,7 +2101,7 @@ index 90cead9..ceea8a2 100644
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -888,7 +1229,161 @@ impl RendererSession {
+@@ -888,7 +1240,161 @@ impl RendererSession {
          self.dirty = true;
      }
  
@@ -2252,7 +2263,7 @@ index 90cead9..ceea8a2 100644
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -898,12 +1393,16 @@ impl RendererSession {
+@@ -898,12 +1404,16 @@ impl RendererSession {
              }
              self.dirty = true;
          }
@@ -2275,7 +2286,7 @@ index 90cead9..ceea8a2 100644
              return Ok(());
          }
          if !self.input.is_idle() {
-@@ -930,17 +1429,66 @@ impl RendererSession {
+@@ -930,17 +1440,67 @@ impl RendererSession {
              self.dimensions.height(),
              capabilities,
          )
@@ -2335,6 +2346,7 @@ index 90cead9..ceea8a2 100644
 +            camera_blocked: state.camera_blocked,
 +            power_profile: state.power_profile,
 +            full_charge: state.full_charge,
++            theme: state.theme,
 +        };
 +        if self.levels != levels {
 +            self.levels = levels;
@@ -2345,7 +2357,7 @@ index 90cead9..ceea8a2 100644
      fn allocate_request(&mut self, kind: PendingRequest) -> Result<u32, BuiltinRendererError> {
          if self.pending.len() >= MAX_PENDING_REQUESTS {
              return Err(BuiltinRendererError::Protocol);
-@@ -960,6 +1508,233 @@ impl RendererSession {
+@@ -960,6 +1520,233 @@ impl RendererSession {
      }
  }
  
@@ -2579,7 +2591,24 @@ index 90cead9..ceea8a2 100644
  const fn wire_step(direction: StepDirection) -> WireStepDirection {
      match direction {
          StepDirection::Down => WireStepDirection::Down,
-@@ -1150,6 +1925,18 @@ impl InputInterpreter {
+@@ -1018,6 +1805,8 @@ struct InputInterpreter {
+     pressed: Option<StockAction>,
+     repeat: Option<RepeatState>,
+     suppress_tap: Option<StockAction>,
++    /// Last tap action and when it (or a bounce of it) was seen, for [`TAP_BOUNCE`].
++    last_tap: Option<(StockAction, Duration)>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -1042,6 +1831,7 @@ impl InputInterpreter {
+             pressed: None,
+             repeat: None,
+             suppress_tap: None,
++            last_tap: None,
+         })
+     }
+ 
+@@ -1150,6 +1940,18 @@ impl InputInterpreter {
              {
                  continue;
              }
@@ -2598,7 +2627,34 @@ index 90cead9..ceea8a2 100644
              let Some(action) = self.stock.action_for_gesture(gesture, self.fn_pressed) else {
                  continue;
              };
-@@ -1230,7 +2017,23 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+@@ -1157,6 +1959,26 @@ impl InputInterpreter {
+                 self.suppress_tap = None;
+                 continue;
+             }
++            // The T2 digitizer sometimes splits one finger into several short contacts: each one
++            // ended in a tap, so a toggle key flipped 2 to 5 times per press (even = no effect).
++            // The same tap within TAP_BOUNCE of the previous one (or of its bounces) is dropped.
++            // Escape, F-keys and steps may really be tapped twice in a row: never filtered.
++            let debounced = !matches!(
++                action,
++                StockAction::Escape
++                    | StockAction::Function(_)
++                    | StockAction::StepDisplayBrightness(_)
++                    | StockAction::StepKeyboardBacklight(_)
++                    | StockAction::StepVolume(_)
++            );
++            let bounce = debounced
++                && self
++                    .last_tap
++                    .is_some_and(|(last, at)| last == action && now.saturating_sub(at) < TAP_BOUNCE);
++            self.last_tap = Some((action, now));
++            if bounce {
++                continue;
++            }
+             if !actions.contains(&action) {
+                 actions.push(action);
+             }
+@@ -1230,7 +2052,24 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
          | StockAction::StepVolume(_)
          | StockAction::MediaPrevious
          | StockAction::MediaPlayPause
@@ -2619,11 +2675,12 @@ index 90cead9..ceea8a2 100644
 +        | StockAction::ToggleKeyboardLight
 +        | StockAction::ToggleCamera
 +        | StockAction::SetPowerProfile(_)
-+        | StockAction::ToggleFullCharge => return None,
++        | StockAction::ToggleFullCharge
++        | StockAction::SetTheme(_) => return None,
      })
  }
  
-@@ -1411,6 +2214,7 @@ mod tests {
+@@ -1411,6 +2250,7 @@ mod tests {
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -2631,7 +2688,7 @@ index 90cead9..ceea8a2 100644
          };
          session
              .set_desktop_state(state)
-@@ -1425,7 +2229,9 @@ mod tests {
+@@ -1425,7 +2265,9 @@ mod tests {
                  dimensions().height(),
                  StockCapabilities::DISPLAY_BRIGHTNESS
                      | StockCapabilities::AUDIO
@@ -2642,7 +2699,7 @@ index 90cead9..ceea8a2 100644
              )
              .unwrap()
          );
-@@ -1440,12 +2246,32 @@ mod tests {
+@@ -1440,12 +2282,32 @@ mod tests {
              StockBar::new(
                  dimensions().width(),
                  dimensions().height(),
@@ -2676,7 +2733,7 @@ index 90cead9..ceea8a2 100644
      #[test]
      fn unchanged_provider_state_corrects_optimistic_audio_levels() {
          let mut session = session();
-@@ -1454,6 +2280,7 @@ mod tests {
+@@ -1454,6 +2316,7 @@ mod tests {
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -2684,7 +2741,7 @@ index 90cead9..ceea8a2 100644
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2311,7 @@ mod tests {
+@@ -1484,6 +2347,7 @@ mod tests {
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -2692,7 +2749,42 @@ index 90cead9..ceea8a2 100644
          };
          session
              .set_desktop_state(state)
-@@ -2042,7 +2870,7 @@ mod tests {
+@@ -1918,6 +2782,34 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn bouncing_contacts_of_one_press_toggle_once_but_function_keys_repeat() {
++        let dimensions = dimensions();
++        let stock = StockBar::new(dimensions.width(), dimensions.height(), StockCapabilities::AUDIO).unwrap();
++        let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
++        let tap = |interpreter: &mut InputInterpreter, id: u8, at_ms: u64, x: u32, fn_pressed: bool| {
++            interpreter
++                .ingest(&input(at_ms * 1_000_000, fn_pressed, vec![contact(id, x, 10)]), None)
++                .expect("press");
++            interpreter
++                .ingest(&input((at_ms + 40) * 1_000_000, fn_pressed, Vec::new()), None)
++                .expect("release")
++                .actions
++        };
++        // mute key (native 1 542..1 682 → 92..100 of 130): one finger seen as three contacts, then a new press
++        let mut mutes = 0;
++        for (id, at_ms) in [(1, 0), (2, 120), (3, 260), (4, 900)] {
++            mutes += tap(&mut interpreter, id, at_ms, 96, false)
++                .iter()
++                .filter(|action| **action == StockAction::ToggleMute)
++                .count();
++        }
++        assert_eq!(mutes, 2);
++        // F1 twice in a row stays two key presses
++        assert_eq!(tap(&mut interpreter, 5, 2_000, 15, true), [StockAction::Function(FunctionKey::F1)]);
++        assert_eq!(tap(&mut interpreter, 6, 2_100, 15, true), [StockAction::Function(FunctionKey::F1)]);
++    }
++
+     #[test]
+     fn cancellation_on_press_deduplicates_contacts_and_never_repeats_on_release() {
+         let active = Some(OverlayState::Authenticate);
+@@ -2042,7 +2934,7 @@ mod tests {
      }
  
      #[test]
@@ -2701,7 +2793,7 @@ index 90cead9..ceea8a2 100644
          let dimensions = dimensions();
          let stock = StockBar::new(
              dimensions.width(),
-@@ -2051,37 +2879,16 @@ mod tests {
+@@ -2051,37 +2943,16 @@ mod tests {
          )
          .unwrap();
          let mut interpreter = InputInterpreter::new(dimensions, stock).unwrap();
@@ -2844,10 +2936,10 @@ index ea0757c..4e9a63f 100644
  
  #[test]
 diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
-index 315fce7..4b08097 100644
+index 315fce7..8ed701e 100644
 --- a/crates/t1-touchbar/src/desktop_provider.rs
 +++ b/crates/t1-touchbar/src/desktop_provider.rs
-@@ -64,6 +64,48 @@ pub struct DesktopState {
+@@ -64,6 +64,50 @@ pub struct DesktopState {
      /// True only while a provider advertising display power reports the
      /// desktop display off. An absent or failed provider never blanks.
      pub display_off: bool,
@@ -2883,6 +2975,8 @@ index 315fce7..4b08097 100644
 +    /// Battery charge limit lifted (`Some(true)` = charges to 100 %); `None` when the
 +    /// battery has no charge limit control (T2: SMC limit at 80 %).
 +    pub full_charge: Option<bool>,
++    /// Desktop colour theme (`theme=light|auto|dark`); `None` when unknown.
++    pub theme: Option<crate::stock_slice::ColorTheme>,
 +}
 +
 +/// Where the default sink plays.
@@ -2896,7 +2990,7 @@ index 315fce7..4b08097 100644
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -75,6 +117,22 @@ pub enum DesktopAction {
+@@ -75,6 +119,23 @@ pub enum DesktopAction {
      MediaNext,
      ShowDisplayBrightness,
      ShowKeyboardBacklight,
@@ -2916,10 +3010,11 @@ index 315fce7..4b08097 100644
 +    SetPowerProfile(crate::stock_slice::PowerProfile),
 +    /// Charge to 100 % this time, or back to the 80 % limit.
 +    ToggleFullCharge,
++    SetTheme(crate::stock_slice::ColorTheme),
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -159,13 +217,20 @@ impl DesktopProvider {
+@@ -159,13 +220,20 @@ impl DesktopProvider {
      /// Starts a worker only for a currently valid provider path.
      #[must_use]
      pub fn start(path: &Path) -> Option<Self> {
@@ -2941,7 +3036,7 @@ index 315fce7..4b08097 100644
              .ok()?;
          Some(Self {
              actions,
-@@ -200,10 +265,17 @@ impl DesktopProvider {
+@@ -200,10 +268,17 @@ impl DesktopProvider {
          }
          let action = match action {
              DesktopAction::SetVolume(value) => DesktopAction::SetVolume(value.min(100)),
@@ -2961,7 +3056,7 @@ index 315fce7..4b08097 100644
          {
              *pending = action;
          } else if queue.pending.len() < ACTION_QUEUE_CAPACITY {
-@@ -216,6 +288,16 @@ impl DesktopProvider {
+@@ -216,6 +291,16 @@ impl DesktopProvider {
      }
  }
  
@@ -2978,7 +3073,7 @@ index 315fce7..4b08097 100644
  impl Drop for DesktopProvider {
      fn drop(&mut self) {
          if let Ok(mut queue) = self.actions.queue.lock() {
-@@ -225,10 +307,24 @@ impl Drop for DesktopProvider {
+@@ -225,10 +310,24 @@ impl Drop for DesktopProvider {
      }
  }
  
@@ -3005,7 +3100,7 @@ index 315fce7..4b08097 100644
              report_availability(&mut available, true);
              state
          } else {
-@@ -342,6 +438,43 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
+@@ -342,6 +441,47 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
          ProviderOperation::Desktop(DesktopAction::ShowKeyboardBacklight) => {
              arguments.push(OsString::from("show-keyboard-backlight"));
          }
@@ -3046,10 +3141,14 @@ index 315fce7..4b08097 100644
 +        ProviderOperation::Desktop(DesktopAction::ToggleFullCharge) => {
 +            arguments.push(OsString::from("toggle-full-charge"));
 +        }
++        ProviderOperation::Desktop(DesktopAction::SetTheme(theme)) => {
++            arguments.push(OsString::from("set-theme"));
++            arguments.push(OsString::from(theme.name()));
++        }
          ProviderOperation::NotifyRendererFallback(reason) => {
              arguments.push(OsString::from("notify-renderer-fallback"));
              arguments.push(OsString::from(match reason {
-@@ -439,9 +572,14 @@ fn finish_status(status: ExitStatus, output: Vec<u8>) -> Result<Vec<u8>, Desktop
+@@ -439,9 +579,14 @@ fn finish_status(status: ExitStatus, output: Vec<u8>) -> Result<Vec<u8>, Desktop
  
  fn parse_status(output: &[u8]) -> Result<DesktopState, DesktopProviderError> {
      let text = std::str::from_utf8(output).map_err(|_| DesktopProviderError::Status)?;
@@ -3066,7 +3165,7 @@ index 315fce7..4b08097 100644
              [magic, version, capabilities, volume, muted] => {
                  (*magic, *version, *capabilities, *volume, *muted, None)
              }
-@@ -490,12 +628,57 @@ fn parse_status(output: &[u8]) -> Result<DesktopState, DesktopProviderError> {
+@@ -490,12 +635,60 @@ fn parse_status(output: &[u8]) -> Result<DesktopState, DesktopProviderError> {
          (false, None) => false,
          _ => return Err(DesktopProviderError::Status),
      };
@@ -3093,6 +3192,9 @@ index 315fce7..4b08097 100644
 +            Some(("fx", value)) => state.effects = Some(parse_flag(value)?),
 +            Some(("prof", value)) => {
 +                state.power_profile = crate::stock_slice::PowerProfile::from_name(value);
++            }
++            Some(("theme", value)) => {
++                state.theme = crate::stock_slice::ColorTheme::from_name(value);
 +            }
 +            Some(("sink", value)) => {
 +                state.output_kind = Some(match value {
@@ -3126,7 +3228,7 @@ index 315fce7..4b08097 100644
  }
  
  fn parse_flag(field: &str) -> Result<bool, DesktopProviderError> {
-@@ -524,6 +707,7 @@ mod tests {
+@@ -524,6 +717,7 @@ mod tests {
                  volume: Some(42),
                  muted: true,
                  display_off: false,
@@ -3134,7 +3236,7 @@ index 315fce7..4b08097 100644
              })
          );
          assert_eq!(
-@@ -533,6 +717,7 @@ mod tests {
+@@ -533,6 +727,7 @@ mod tests {
                  volume: None,
                  muted: false,
                  display_off: false,
@@ -3142,7 +3244,7 @@ index 315fce7..4b08097 100644
              })
          );
      }
-@@ -546,6 +731,7 @@ mod tests {
+@@ -546,6 +741,7 @@ mod tests {
                  volume: Some(42),
                  muted: false,
                  display_off: true,
@@ -3150,7 +3252,7 @@ index 315fce7..4b08097 100644
              })
          );
          assert_eq!(
-@@ -555,6 +741,7 @@ mod tests {
+@@ -555,6 +751,7 @@ mod tests {
                  volume: None,
                  muted: false,
                  display_off: false,
@@ -3158,14 +3260,14 @@ index 315fce7..4b08097 100644
              })
          );
          for invalid in [
-@@ -568,6 +755,45 @@ mod tests {
+@@ -568,6 +765,46 @@ mod tests {
          }
      }
  
 +    #[test]
 +    fn status_parser_reads_optional_level_extras() {
 +        assert_eq!(
-+            parse_status(b"T1BRIDGE-DESKTOP 1 17 42 0 1 play=1 disp=55 kbd=0 out=1 night=1 pos=1500 len=180000 auto=0 mic=1 sink=hp fx=0 later=7\n"),
++            parse_status(b"T1BRIDGE-DESKTOP 1 17 42 0 1 play=1 disp=55 kbd=0 out=1 night=1 pos=1500 len=180000 auto=0 mic=1 sink=hp fx=0 theme=dark later=7\n"),
 +            Ok(DesktopState {
 +                mic_muted: Some(true),
 +                output_kind: Some(OutputKind::Headphones),
@@ -3176,6 +3278,7 @@ index 315fce7..4b08097 100644
 +                no_camera_switch: false,
 +                power_profile: None,
 +                full_charge: None,
++                theme: Some(crate::stock_slice::ColorTheme::Dark),
 +                capabilities: DesktopCapabilities::AUDIO | DesktopCapabilities::DISPLAY_POWER,
 +                volume: Some(42),
 +                muted: false,
@@ -3273,10 +3376,10 @@ index 43722b7..412311c 100644
  pub mod touch_id_overlay;
 diff --git a/crates/t1-touchbar/src/native_status.rs b/crates/t1-touchbar/src/native_status.rs
 new file mode 100644
-index 0000000..b29823b
+index 0000000..1d5a963
 --- /dev/null
 +++ b/crates/t1-touchbar/src/native_status.rs
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,791 @@
 +//! Native desktop status for the MacBookPro13,3 (GNOME + PipeWire) and the
 +//! MacBookPro15,1 (T2, KDE Plasma + PipeWire), replacing the
 +//! provider script's `status` operation that used to be spawned every second.
@@ -3318,11 +3421,13 @@ index 0000000..b29823b
 +use zbus::zvariant::OwnedValue;
 +
 +use crate::desktop_provider::{DesktopCapabilities, DesktopState, OutputKind};
-+use crate::stock_slice::{CallApp, PowerProfile};
++use crate::stock_slice::{CallApp, ColorTheme, PowerProfile};
 +
 +const DBUS_TIMEOUT: Duration = Duration::from_millis(300);
 +const PLAYER_LIST_TTL: Duration = Duration::from_secs(5);
 +const AUDIO_RETRY: Duration = Duration::from_secs(2);
++/// KWin's default day colour temperature: below it, night color is warming the screen.
++const KDE_DAY_TEMPERATURE: u32 = 6_500;
 +const DISPLAY_BACKLIGHT: &str = "/sys/class/backlight/gmux_backlight";
 +const KEYBOARD_BACKLIGHT: &str = "/sys/class/leds/spi::kbd_backlight";
 +const LED_CLASS: &str = "/sys/class/leds";
@@ -3370,6 +3475,9 @@ index 0000000..b29823b
 +    kde: Option<bool>,
 +    /// Battery `charge_control_end_threshold` (T2: SMC charge limit), if any.
 +    charge_limit: Option<PathBuf>,
++    /// `kdeglobals`, read again only when written: colour theme of KDE.
++    kdeglobals: PathBuf,
++    theme: (Option<SystemTime>, Option<ColorTheme>),
 +}
 +
 +impl NativeStatus {
@@ -3408,6 +3516,8 @@ index 0000000..b29823b
 +            panel_dpms: panel_dpms_path(),
 +            kde: None,
 +            charge_limit: charge_limit_path(),
++            kdeglobals: config.join("kdeglobals"),
++            theme: (None, None),
 +        })
 +    }
 +
@@ -3450,6 +3560,7 @@ index 0000000..b29823b
 +                .as_deref()
 +                .and_then(read_number)
 +                .map(|limit| limit == 0 || limit >= 100),
++            theme: self.theme(),
 +            ..DesktopState::default()
 +        };
 +        if self.player_state(&mut state) {
@@ -3518,7 +3629,19 @@ index 0000000..b29823b
 +                )
 +                .and_then(|value| bool::try_from(value).ok())
 +            };
-+            return flag("enabled").unwrap_or(false) && !flag("inhibited").unwrap_or(false);
++            // Lit while the screen is (or is turning) warm: target below the day temperature. In the
++            // schedule mode (KWin 6.6 « DarkLight ») night color is `enabled` all day long without
++            // any visible effect, and `running` stays true for the seconds of the fade back to day.
++            let warm = self
++                .property(
++                    "org.kde.KWin.NightLight",
++                    "/org/kde/KWin/NightLight",
++                    "org.kde.KWin.NightLight",
++                    "targetTemperature",
++                )
++                .and_then(|value| u32::try_from(value).ok())
++                .is_some_and(|kelvin| kelvin < KDE_DAY_TEMPERATURE);
++            return warm && !flag("inhibited").unwrap_or(false);
 +        }
 +        self.property(
 +            "org.gnome.SettingsDaemon.Color",
@@ -3610,6 +3733,20 @@ index 0000000..b29823b
 +        self.kde.unwrap_or(false)
 +    }
 +
++    /// KDE colour theme from `kdeglobals` (`[KDE]` `AutomaticLookAndFeel`, `LookAndFeelPackage`),
++    /// read again only when the file was written; `None` outside KDE.
++    fn theme(&mut self) -> Option<ColorTheme> {
++        if !self.kde() {
++            return None;
++        }
++        let stamp = std::fs::metadata(&self.kdeglobals).and_then(|meta| meta.modified()).ok()?;
++        if self.theme.0 != Some(stamp) {
++            let text = std::fs::read_to_string(&self.kdeglobals).ok()?;
++            self.theme = (Some(stamp), Some(theme_from_kdeglobals(&text)));
++        }
++        self.theme.1
++    }
++
 +    /// Re-reads the GNOME settings only when the dconf database was written
 +    /// (once only if there is no dconf database).
 +    fn refresh_settings(&mut self) {
@@ -3622,6 +3759,31 @@ index 0000000..b29823b
 +        self.settings.auto_brightness =
 +            gsettings_flag("org.gnome.settings-daemon.plugins.power", "ambient-enabled");
 +        self.settings.effects_bypassed = gsettings_flag("com.github.wwmm.easyeffects", "bypass");
++    }
++}
++
++/// Colour theme of a `kdeglobals` file: automatic switching first, then the
++/// global theme package (« …dark… » = dark, anything else = light).
++fn theme_from_kdeglobals(text: &str) -> ColorTheme {
++    let mut in_kde = false;
++    let (mut automatic, mut package) = (false, String::new());
++    for line in text.lines().map(str::trim) {
++        if line.starts_with('[') {
++            in_kde = line == "[KDE]";
++        } else if in_kde {
++            match line.split_once('=') {
++                Some(("AutomaticLookAndFeel", value)) => automatic = value.trim() == "true",
++                Some(("LookAndFeelPackage", value)) => package = value.trim().to_ascii_lowercase(),
++                _ => {}
++            }
++        }
++    }
++    if automatic {
++        ColorTheme::Auto
++    } else if package.contains("dark") {
++        ColorTheme::Dark
++    } else {
++        ColorTheme::Light
 +    }
 +}
 +
@@ -3972,6 +4134,16 @@ index 0000000..b29823b
 +
 +#[cfg(test)]
 +mod tests {
++    #[test]
++    fn kde_theme_follows_automatic_switching_then_the_package() {
++        use super::theme_from_kdeglobals as theme;
++        assert_eq!(theme("[KDE]\nAutomaticLookAndFeel=true\nLookAndFeelPackage=org.kubuntudark.desktop\n"), ColorTheme::Auto);
++        assert_eq!(theme("[KDE]\nLookAndFeelPackage=org.kubuntudark.desktop\n"), ColorTheme::Dark);
++        assert_eq!(theme("[KDE]\nAutomaticLookAndFeel=false\nLookAndFeelPackage=org.kde.breeze.desktop\n"), ColorTheme::Light);
++        // a key of another group does not count
++        assert_eq!(theme("[General]\nAutomaticLookAndFeel=true\n[KDE]\nLookAndFeelPackage=org.kde.breeze.desktop\n"), ColorTheme::Light);
++    }
++
 +    use super::*;
 +    use zbus::zvariant::Value;
 +
@@ -8554,7 +8726,7 @@ index 6e733d7..a7f339f 100644
 +    pixels: CAMERA_OFF_PIXELS,
 +};
 diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
-index 4c0ae87..5b7d3a2 100644
+index 4c0ae87..8d92ad9 100644
 --- a/crates/t1-touchbar/src/stock_slice.rs
 +++ b/crates/t1-touchbar/src/stock_slice.rs
 @@ -4,36 +4,143 @@ use std::{error::Error, fmt};
@@ -8714,7 +8886,15 @@ index 4c0ae87..5b7d3a2 100644
  };
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -67,6 +174,15 @@ impl StockCapabilities {
+@@ -60,13 +167,24 @@ pub enum StepDirection {
+ 
+ /// Independently available default-renderer controls.
+ #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+-pub struct StockCapabilities(u8);
++pub struct StockCapabilities(u16);
+ 
+ impl StockCapabilities {
+     pub const DISPLAY_BRIGHTNESS: Self = Self(1);
      pub const KEYBOARD_BACKLIGHT: Self = Self(2);
      pub const AUDIO: Self = Self(4);
      pub const MEDIA: Self = Self(8);
@@ -8727,10 +8907,12 @@ index 4c0ae87..5b7d3a2 100644
 +    /// The camera cannot be cut (no `facetime-auto`, T2): the call page camera
 +    /// key only shows whether the camera is in use.
 +    pub const NO_CAMERA_SWITCH: Self = Self(128);
++    /// The desktop colour theme can be read and set: « Clair / Auto / Sombre » on the lights page.
++    pub const THEME: Self = Self(256);
  
      #[must_use]
      pub const fn contains(self, capability: Self) -> bool {
-@@ -90,6 +206,119 @@ pub struct StockLevels {
+@@ -90,6 +208,160 @@ pub struct StockLevels {
      pub keyboard_backlight: Option<u8>,
      pub volume: Option<u8>,
      pub muted: bool,
@@ -8755,6 +8937,8 @@ index 4c0ae87..5b7d3a2 100644
 +    pub full_charge: Option<bool>,
 +    /// The camera is cut on purpose (black frames, real camera off).
 +    pub camera_blocked: bool,
++    /// Desktop colour theme; `None` when it cannot be read.
++    pub theme: Option<ColorTheme>,
 +}
 +
 +/// Application recognised from the stream recording the microphone.
@@ -8834,6 +9018,45 @@ index 4c0ae87..5b7d3a2 100644
 +    }
 +}
 +
++/// Desktop colour theme chosen on the lights page: light, dark, or switched by
++/// the desktop itself with the time of day (KDE `AutomaticLookAndFeel`).
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum ColorTheme {
++    Light,
++    Auto,
++    Dark,
++}
++
++impl ColorTheme {
++    /// Name used by the desktop provider (`set-theme`, `theme=`).
++    #[must_use]
++    pub const fn name(self) -> &'static str {
++        match self {
++            Self::Light => "light",
++            Self::Auto => "auto",
++            Self::Dark => "dark",
++        }
++    }
++
++    #[must_use]
++    pub fn from_name(name: &str) -> Option<Self> {
++        match name {
++            "light" => Some(Self::Light),
++            "auto" => Some(Self::Auto),
++            "dark" => Some(Self::Dark),
++            _ => None,
++        }
++    }
++
++    const fn label(self) -> &'static str {
++        match self {
++            Self::Light => "Clair",
++            Self::Auto => "Auto",
++            Self::Dark => "Sombre",
++        }
++    }
++}
++
 +/// Pages of the normal row (fn released).
 +#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 +pub enum Page {
@@ -8850,7 +9073,7 @@ index 4c0ae87..5b7d3a2 100644
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -103,6 +332,29 @@ pub enum StockAction {
+@@ -103,6 +375,30 @@ pub enum StockAction {
      MediaPrevious,
      MediaPlayPause,
      MediaNext,
@@ -8877,10 +9100,11 @@ index 4c0ae87..5b7d3a2 100644
 +    SetPowerProfile(PowerProfile),
 +    /// Charge to 100 % this time, or back to the charge limit.
 +    ToggleFullCharge,
++    SetTheme(ColorTheme),
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -137,84 +389,166 @@ impl From<FramebufferError> for StockSliceError {
+@@ -137,84 +433,191 @@ impl From<FramebufferError> for StockSliceError {
      }
  }
  
@@ -8921,6 +9145,7 @@ index 4c0ae87..5b7d3a2 100644
 +    Network,
 +    Profile(PowerProfile),
 +    FullCharge,
++    Theme(ColorTheme),
 +    CallInfo,
 +    CallMic,
 +    CallCamera,
@@ -8936,15 +9161,6 @@ index 4c0ae87..5b7d3a2 100644
      x: u32,
      width: u32,
 +    group: u8,
-+}
-+
-+const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
-+    Slot {
-+        item,
-+        x,
-+        width,
-+        group,
-+    }
  }
  
 -const NORMAL_CONTROLS: [NativeControl; 10] = [
@@ -8998,6 +9214,15 @@ index 4c0ae87..5b7d3a2 100644
 -        x: 1_988,
 -        width: 182,
 -    },
++const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
++    Slot {
++        item,
++        x,
++        width,
++        group,
++    }
++}
++
 +/// Escape, applications, lights, media, system meter, mute and volume.
 +const MAIN_PAGE: [Slot; 9] = [
 +    slot(Item::Apps, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
@@ -9009,8 +9234,8 @@ index 4c0ae87..5b7d3a2 100644
 +    slot(Item::SystemMeter, 1_070, 456, 3),
 +    slot(Item::Mute, 1_542, 140, 4),
 +    slot(Item::VolumePill, 1_690, 480, 4),
- ];
- 
++];
++
 +const VOLUME_PAGE: [Slot; 6] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
 +    slot(Item::Mute, 278, 140, 1),
@@ -9038,6 +9263,30 @@ index 4c0ae87..5b7d3a2 100644
 +    slot(Item::KeyboardToggle, 1_990, 180, 4),
 +];
 +
++/// With the colour theme (KDE): « Clair / Auto / Sombre » between night light and keyboard.
++const LIGHTS_PAGE_PLAIN_THEME: [Slot; 8] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::DisplaySlider, 278, 680, 1),
++    slot(Item::NightLight, 974, 136, 2),
++    slot(Item::Theme(ColorTheme::Light), 1_126, 120, 3),
++    slot(Item::Theme(ColorTheme::Auto), 1_254, 120, 3),
++    slot(Item::Theme(ColorTheme::Dark), 1_382, 128, 3),
++    slot(Item::KeyboardSlider, 1_526, 448, 4),
++    slot(Item::KeyboardToggle, 1_990, 180, 5),
++];
++
++const LIGHTS_PAGE_THEME: [Slot; 9] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::DisplaySlider, 278, 536, 1),
++    slot(Item::AutoBrightness, 830, 136, 2),
++    slot(Item::NightLight, 974, 136, 2),
++    slot(Item::Theme(ColorTheme::Light), 1_126, 120, 3),
++    slot(Item::Theme(ColorTheme::Auto), 1_254, 120, 3),
++    slot(Item::Theme(ColorTheme::Dark), 1_382, 128, 3),
++    slot(Item::KeyboardSlider, 1_526, 448, 4),
++    slot(Item::KeyboardToggle, 1_990, 180, 5),
+ ];
+ 
 +const LIGHTS_PAGE: [Slot; 6] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
 +    slot(Item::DisplaySlider, 278, 720, 1),
@@ -9109,7 +9358,7 @@ index 4c0ae87..5b7d3a2 100644
  }
  
  /// Pure fixed-geometry layout and hit testing for the maintained default.
-@@ -223,6 +557,10 @@ pub struct StockBar {
+@@ -223,6 +626,10 @@ pub struct StockBar {
      width: u32,
      height: u32,
      capabilities: StockCapabilities,
@@ -9120,7 +9369,7 @@ index 4c0ae87..5b7d3a2 100644
  }
  
  impl StockBar {
-@@ -241,10 +579,62 @@ impl StockBar {
+@@ -241,10 +648,62 @@ impl StockBar {
                  width,
                  height,
                  capabilities,
@@ -9183,7 +9432,7 @@ index 4c0ae87..5b7d3a2 100644
      #[must_use]
      pub const fn width(self) -> u32 {
          self.width
-@@ -273,17 +663,35 @@ impl StockBar {
+@@ -273,17 +732,35 @@ impl StockBar {
          self.render_pressed(frame, fn_held, levels, None)
      }
  
@@ -9195,11 +9444,11 @@ index 4c0ae87..5b7d3a2 100644
      /// Rejects a changed frame geometry or an internally invalid draw.
 -    pub fn render_pressed(
 +    pub fn render_with_apps(
-+        self,
-+        frame: &mut Xrgb8888Frame<'_>,
-+        fn_held: bool,
-+        levels: StockLevels,
-+        pressed: Option<StockAction>,
+         self,
+         frame: &mut Xrgb8888Frame<'_>,
+         fn_held: bool,
+         levels: StockLevels,
+         pressed: Option<StockAction>,
 +        apps: &[AppIcon],
 +    ) -> Result<(), StockSliceError> {
 +        self.render_page(frame, fn_held, levels, pressed, apps, &SystemInfo::default())
@@ -9211,17 +9460,17 @@ index 4c0ae87..5b7d3a2 100644
 +    ///
 +    /// Rejects a changed frame geometry or an internally invalid draw.
 +    pub fn render_page(
-         self,
-         frame: &mut Xrgb8888Frame<'_>,
-         fn_held: bool,
-         levels: StockLevels,
-         pressed: Option<StockAction>,
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        fn_held: bool,
++        levels: StockLevels,
++        pressed: Option<StockAction>,
 +        apps: &[AppIcon],
 +        system: &SystemInfo,
      ) -> Result<(), StockSliceError> {
          if frame.width() != self.width || frame.height() != self.height {
              return Err(StockSliceError::FrameGeometryMismatch);
-@@ -292,10 +700,25 @@ impl StockBar {
+@@ -292,10 +769,25 @@ impl StockBar {
          if fn_held {
              self.render_function_row(frame, pressed)
          } else {
@@ -9248,7 +9497,7 @@ index 4c0ae87..5b7d3a2 100644
      /// Maps a completed tap to one currently visible action.
      #[must_use]
      pub fn action_for_gesture(self, gesture: Gesture, fn_held: bool) -> Option<StockAction> {
-@@ -319,45 +742,745 @@ impl StockBar {
+@@ -319,45 +811,750 @@ impl StockBar {
          if contains(self.escape_bounds(), x, y) {
              return Some(StockAction::Escape);
          }
@@ -9328,6 +9577,7 @@ index 4c0ae87..5b7d3a2 100644
 +            Item::CallCamera => StockAction::ToggleCamera,
 +            Item::Profile(profile) => StockAction::SetPowerProfile(profile),
 +            Item::FullCharge => StockAction::ToggleFullCharge,
++            Item::Theme(theme) => StockAction::SetTheme(theme),
 +            Item::BatteryInfo | Item::Gpu if matches!(self.page, Page::System) => {
 +                StockAction::OpenPage(Page::Power)
 +            }
@@ -9416,21 +9666,17 @@ index 4c0ae87..5b7d3a2 100644
 +                }
 +                self.draw_highlight(frame, *item, levels, pressed)?;
 +                self.draw_item(frame, *item, levels, system)?;
-             }
--            let action = control_action(item.control);
--            self.draw_plate(frame, item.bounds, action, pressed)?;
--            let symbol = control_symbol(item.control);
--            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
++            }
 +            if head.item == Item::MediaPrevious
 +                && let Some(progress) = levels.progress
 +            {
 +                self.draw_gauge(frame, capsule, progress, PROGRESS_FILL)?;
 +            }
 +            start = end;
-         }
-         Ok(())
-     }
- 
++        }
++        Ok(())
++    }
++
 +    /// Pressed (or playing) shading of a key.
 +    fn draw_highlight(
 +        self,
@@ -9739,10 +9985,18 @@ index 4c0ae87..5b7d3a2 100644
 +                let color = if levels.full_charge == Some(true) { PROGRESS_FILL } else { DIM_LABEL };
 +                stock_art::draw_text(frame, bounds, "100 %", color, Align::Center)?;
 +            }
-+        }
-+        Ok(())
-+    }
-+
++            Item::Theme(theme) => {
++                let color = if levels.theme == Some(theme) { LABEL } else { DIM_LABEL };
++                stock_art::draw_text(frame, bounds, theme.label(), color, Align::Center)?;
+             }
+-            let action = control_action(item.control);
+-            self.draw_plate(frame, item.bounds, action, pressed)?;
+-            let symbol = control_symbol(item.control);
+-            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
+         }
+         Ok(())
+     }
+ 
 +    /// Icon then text, centred together in `bounds`.
 +    fn draw_icon_and_label(
 +        self,
@@ -10010,7 +10264,7 @@ index 4c0ae87..5b7d3a2 100644
          }
          Ok(())
      }
-@@ -366,19 +1489,16 @@ impl StockBar {
+@@ -366,19 +1563,16 @@ impl StockBar {
          self,
          frame: &mut Xrgb8888Frame<'_>,
          bounds: Rectangle,
@@ -10037,7 +10291,7 @@ index 4c0ae87..5b7d3a2 100644
          Ok(())
      }
  
-@@ -387,23 +1507,71 @@ impl StockBar {
+@@ -387,23 +1581,71 @@ impl StockBar {
              return None;
          }
          let slot = u32::try_from(
@@ -10114,7 +10368,7 @@ index 4c0ae87..5b7d3a2 100644
          let inset = self.scaled_x(5).min((right - left) / 2);
          let left_inset = if slot == 0 { 0 } else { inset };
          Rectangle {
-@@ -414,43 +1582,81 @@ impl StockBar {
+@@ -414,43 +1656,87 @@ impl StockBar {
          }
      }
  
@@ -10130,10 +10384,15 @@ index 4c0ae87..5b7d3a2 100644
 +                &VOLUME_PAGE_PLAIN
 +            }
 +            Page::Volume => &VOLUME_PAGE,
-+            Page::Lights if self.capabilities.contains(StockCapabilities::NO_AUTO_BRIGHTNESS) => {
-+                &LIGHTS_PAGE_PLAIN
-+            }
-+            Page::Lights => &LIGHTS_PAGE,
++            Page::Lights => match (
++                self.capabilities.contains(StockCapabilities::NO_AUTO_BRIGHTNESS),
++                self.capabilities.contains(StockCapabilities::THEME),
++            ) {
++                (true, true) => &LIGHTS_PAGE_PLAIN_THEME,
++                (true, false) => &LIGHTS_PAGE_PLAIN,
++                (false, true) => &LIGHTS_PAGE_THEME,
++                (false, false) => &LIGHTS_PAGE,
++            },
 +            Page::System => &SYSTEM_PAGE,
 +            Page::Power if self.capabilities.contains(StockCapabilities::FULL_CHARGE) => {
 +                &POWER_PAGE_CHARGE
@@ -10198,6 +10457,7 @@ index 4c0ae87..5b7d3a2 100644
 +            | Item::Network
 +            | Item::Profile(_)
 +            | Item::FullCharge
++            | Item::Theme(_)
 +            | Item::CallInfo
 +            | Item::CallCamera => true,
          }
@@ -10217,7 +10477,7 @@ index 4c0ae87..5b7d3a2 100644
      }
  
      fn active_right(self) -> u32 {
-@@ -491,36 +1697,71 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
+@@ -491,36 +1777,71 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
          && y < bounds.y.saturating_add(bounds.height)
  }
  
@@ -10313,7 +10573,7 @@ index 4c0ae87..5b7d3a2 100644
  const fn function_action(slot: u32) -> Option<StockAction> {
      Some(match slot {
          0 => StockAction::Escape,
-@@ -606,21 +1847,297 @@ mod tests {
+@@ -606,21 +1927,328 @@ mod tests {
      }
  
      #[test]
@@ -10400,6 +10660,31 @@ index 4c0ae87..5b7d3a2 100644
 +        // the launcher key needs entries
 +        let no_apps = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
 +        assert_eq!(no_apps.action_at(at(APPS_CLOSE_X + 10), false), None);
++    }
++
++    #[test]
++    fn theme_keys_appear_only_with_a_readable_theme_and_pick_it() {
++        let centre = |bar: StockBar, kind: Item| {
++            let item = bar.page_items().into_iter().find(|item| item.item == kind).unwrap();
++            bar.action_at(at(item.bounds.x + item.bounds.width / 2), false)
++        };
++        let plain = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap().with_page(Page::Lights);
++        assert!(plain.page_items().iter().all(|item| !matches!(item.item, Item::Theme(_))));
++        for extra in [StockCapabilities::THEME, StockCapabilities::THEME | StockCapabilities::NO_AUTO_BRIGHTNESS] {
++            let lights = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all() | extra)
++                .unwrap()
++                .with_page(Page::Lights);
++            for theme in [ColorTheme::Light, ColorTheme::Auto, ColorTheme::Dark] {
++                assert_eq!(centre(lights, Item::Theme(theme)), Some(StockAction::SetTheme(theme)));
++                assert_eq!(ColorTheme::from_name(theme.name()), Some(theme));
++            }
++            // the other keys keep working beside them
++            assert_eq!(centre(lights, Item::NightLight), Some(StockAction::ToggleNightLight));
++            assert_eq!(centre(lights, Item::KeyboardToggle), Some(StockAction::ToggleKeyboardLight));
++            let items = lights.page_items();
++            assert!(items.windows(2).all(|pair| pair[0].bounds.x + pair[0].bounds.width <= pair[1].bounds.x));
++        }
++        assert_eq!(ColorTheme::from_name("sepia"), None);
 +    }
 +
 +    #[test]
@@ -10492,10 +10777,16 @@ index 4c0ae87..5b7d3a2 100644
 +        let Ok(dir) = std::env::var("T1_PREVIEW_DIR") else {
 +            return;
 +        };
-+        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
-+            .unwrap()
-+            .with_apps(4, false);
++        let bar = StockBar::new(
++            NATIVE_WIDTH,
++            NATIVE_HEIGHT,
++            all() | StockCapabilities::THEME | StockCapabilities::NO_AUTO_BRIGHTNESS,
++        )
++        .unwrap()
++        .with_apps(4, false);
 +        let levels = StockLevels {
++            theme: Some(ColorTheme::Auto),
++            night_light: true,
 +            display_brightness: Some(55),
 +            keyboard_backlight: Some(44),
 +            volume: Some(34),
@@ -10516,7 +10807,7 @@ index 4c0ae87..5b7d3a2 100644
 +        for second in 0..HISTORY {
 +            let wave = (second * 37 % 23) as u16 * 4 + if second % 11 == 0 { 180 } else { 8 };
 +            system.cpu_history.push_back(wave);
-         }
++        }
 +        system.temperature_c = Some(54);
 +        system.fan_rpm = Some(2_160);
 +        system.memory_mib = Some((5_222, 15_680));
@@ -10565,7 +10856,7 @@ index 4c0ae87..5b7d3a2 100644
 +        let mut ppm = format!("P6 {NATIVE_WIDTH} {NATIVE_HEIGHT} 255\n").into_bytes();
 +        for chunk in pixels.chunks_exact(4) {
 +            ppm.extend_from_slice(&[chunk[2], chunk[1], chunk[0]]);
-+        }
+         }
 +        std::fs::write(format!("{dir}/touchbar-lecture.ppm"), ppm).unwrap();
 +    }
 +
@@ -10623,7 +10914,7 @@ index 4c0ae87..5b7d3a2 100644
      }
  
      #[test]
-@@ -632,20 +2149,16 @@ mod tests {
+@@ -632,20 +2260,16 @@ mod tests {
              StockCapabilities::DISPLAY_BRIGHTNESS | StockCapabilities::KEYBOARD_BACKLIGHT,
          )
          .unwrap();
@@ -10654,7 +10945,7 @@ index 4c0ae87..5b7d3a2 100644
          assert_eq!(reduced.action_at(contact, false), None);
      }
  
-@@ -682,7 +2195,7 @@ mod tests {
+@@ -682,7 +2306,7 @@ mod tests {
          assert!(
              normal
                  .iter()

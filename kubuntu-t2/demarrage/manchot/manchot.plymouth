@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Manchot
+Description=Manchot blanc sur fond noir (clin d'œil à Tux), saisie du mot de passe du disque
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/manchot
+ScriptFile=/usr/share/plymouth/themes/manchot/manchot.script

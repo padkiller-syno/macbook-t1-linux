@@ -1,0 +1,14 @@
+#!/bin/sh
+# Hook initramfs-tools (installé en /etc/initramfs-tools/hooks/zz-sans-appletbdrm) : retire appletbdrm (Touch Bar) de
+# l'initramfs. Sinon Plymouth, voyant ce « vrai » pilote DRM, abandonne simpledrm (écran interne), n'arrive pas à ouvrir
+# la Touch Bar (« Could not initialize heads ») et, sans aucun écran graphique, retombe sur le thème texte pendant la
+# saisie LUKS. appletbdrm est chargé ensuite depuis le vrai système (t1bridge s'en sert).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in prereqs) prereqs; exit 0 ;; esac
+# Les modules sont seulement listés pendant les hooks (manual_add_modules, ici « =drivers/gpu/drm/tiny ») et copiés en fin
+# de génération : on applique la copie en attente maintenant, puis on retire le module (la copie finale n'a plus rien à faire).
+. /usr/share/initramfs-tools/hook-functions
+apply_add_modules
+find "${DESTDIR}/lib/modules" "${DESTDIR}/usr/lib/modules" -name 'appletbdrm.ko*' -delete 2>/dev/null || true
+exit 0

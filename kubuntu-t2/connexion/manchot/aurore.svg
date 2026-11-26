@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2880" height="1800" viewBox="0 0 2880 1800">
+  <!-- Fond de l'écran de connexion « manchot » : aurore australe sur la banquise, colonie de manchots à l'horizon.
+       Dessin original pour ce dépôt, licence CC0 1.0 (domaine public). -->
+  <defs>
+    <linearGradient id="ciel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#03040d"/>
+      <stop offset="0.45" stop-color="#0a1230"/>
+      <stop offset="0.72" stop-color="#14305a"/>
+      <stop offset="0.78" stop-color="#1d4a72"/>
+    </linearGradient>
+    <linearGradient id="glace" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a5f86"/>
+      <stop offset="0.18" stop-color="#173a5a"/>
+      <stop offset="1" stop-color="#050a18"/>
+    </linearGradient>
+    <linearGradient id="vert" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3dffb0" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#3dffb0" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#1fd2c0" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b46cff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9a5cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#4f7dff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="flou" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="60"/></filter>
+    <filter id="flou2" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="25"/></filter>
+    <radialGradient id="halo" cx="0.5" cy="1" r="0.6">
+      <stop offset="0" stop-color="#4fe3c1" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#4fe3c1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="2880" height="1800" fill="url(#ciel)"/>
+  <!-- Étoiles -->
+  <g fill="#fff">
+    <circle cx="210" cy="120" r="2" opacity=".7"/><circle cx="480" cy="260" r="1.6" opacity=".5"/>
+    <circle cx="760" cy="90" r="2.2" opacity=".8"/><circle cx="1010" cy="210" r="1.4" opacity=".5"/>
+    <circle cx="1330" cy="70" r="1.8" opacity=".6"/><circle cx="1620" cy="180" r="2" opacity=".7"/>
+    <circle cx="1900" cy="110" r="1.5" opacity=".5"/><circle cx="2140" cy="240" r="2.2" opacity=".8"/>
+    <circle cx="2420" cy="80" r="1.6" opacity=".6"/><circle cx="2700" cy="200" r="2" opacity=".6"/>
+    <circle cx="340" cy="420" r="1.3" opacity=".4"/><circle cx="2560" cy="380" r="1.4" opacity=".4"/>
+    <circle cx="1180" cy="340" r="1.2" opacity=".35"/><circle cx="2000" cy="330" r="1.2" opacity=".35"/>
+    <circle cx="620" cy="160" r="1.1" opacity=".4"/><circle cx="2280" cy="140" r="1.1" opacity=".4"/>
+  </g>
+  <!-- Aurore : rideaux flous -->
+  <g filter="url(#flou)">
+    <path d="M-200 900 C300 520 700 760 1100 540 C1500 320 1900 640 2300 420 C2600 260 2900 380 3100 300 L3100 640 C2800 720 2500 600 2250 760 C1850 980 1500 700 1100 880 C700 1060 300 860 -200 1100Z" fill="url(#vert)"/>
+    <path d="M-200 620 C400 360 800 520 1250 330 C1700 150 2100 420 2500 250 C2750 150 2950 220 3100 180 L3100 420 C2850 470 2600 400 2350 520 C1950 700 1650 470 1250 600 C850 730 400 560 -200 820Z" fill="url(#violet)"/>
+  </g>
+  <g filter="url(#flou2)" opacity=".55">
+    <path d="M-200 1100 C0 980 150 900 300 860 C700 640 1000 720 1350 600 C1700 480 2000 640 2400 520 C2700 430 2900 470 3100 440 L3100 520 C2900 550 2700 520 2400 600 C2000 720 1700 580 1350 690 C1000 800 700 740 300 940Z" fill="#7dffd0"/>
+  </g>
+  <rect y="1100" width="2880" height="300" fill="url(#halo)"/>
+  <!-- Montagnes de glace au loin -->
+  <path d="M0 1290 L180 1250 L320 1270 L520 1200 L700 1262 L980 1236 L1180 1278 L1500 1268 L1760 1222 L1960 1266 L2240 1244 L2460 1190 L2660 1258 L2880 1240 L2880 1320 L0 1320Z" fill="#163650"/>
+  <!-- Banquise -->
+  <rect y="1300" width="2880" height="500" fill="url(#glace)"/>
+  <path d="M0 1300 H2880" stroke="#7fc3e8" stroke-opacity=".35" stroke-width="3"/>
+  <!-- Reflet de l'aurore sur la glace -->
+  <g filter="url(#flou)" opacity=".35">
+    <ellipse cx="1300" cy="1420" rx="900" ry="60" fill="#3dffb0"/>
+  </g>
+  <!-- Colonie de manchots à l'horizon (silhouettes) -->
+  <g fill="#02060e">
+    <g transform="translate(1960 1262) scale(.22)"><path d="M100 6C72 6 58 28 58 56C58 70 60 78 54 92C44 112 20 132 14 164C10 186 18 198 28 196C36 194 38 186 40 178C42 202 62 218 100 218C138 218 158 202 160 178C162 186 164 194 172 196C182 198 190 186 186 164C180 132 156 112 146 92C140 78 142 70 142 56C142 28 128 6 100 6Z"/><path d="M40 226 H160 V236 H40Z"/></g>
+    <g transform="translate(2010 1270) scale(.18)"><path d="M100 6C72 6 58 28 58 56C58 70 60 78 54 92C44 112 20 132 14 164C10 186 18 198 28 196C36 194 38 186 40 178C42 202 62 218 100 218C138 218 158 202 160 178C162 186 164 194 172 196C182 198 190 186 186 164C180 132 156 112 146 92C140 78 142 70 142 56C142 28 128 6 100 6Z"/><path d="M40 226 H160 V236 H40Z"/></g>
+    <g transform="translate(1915 1274) scale(.16)"><path d="M100 6C72 6 58 28 58 56C58 70 60 78 54 92C44 112 20 132 14 164C10 186 18 198 28 196C36 194 38 186 40 178C42 202 62 218 100 218C138 218 158 202 160 178C162 186 164 194 172 196C182 198 190 186 186 164C180 132 156 112 146 92C140 78 142 70 142 56C142 28 128 6 100 6Z"/><path d="M40 226 H160 V236 H40Z"/></g>
+    <g transform="translate(2060 1278) scale(.13)"><path d="M100 6C72 6 58 28 58 56C58 70 60 78 54 92C44 112 20 132 14 164C10 186 18 198 28 196C36 194 38 186 40 178C42 202 62 218 100 218C138 218 158 202 160 178C162 186 164 194 172 196C182 198 190 186 186 164C180 132 156 112 146 92C140 78 142 70 142 56C142 28 128 6 100 6Z"/><path d="M40 226 H160 V236 H40Z"/></g>
+  </g>
+  <!-- Reflets des manchots -->
+  <g fill="#02060e" opacity=".25">
+    <ellipse cx="1985" cy="1318" rx="30" ry="5"/><ellipse cx="2028" cy="1318" rx="24" ry="4"/><ellipse cx="1930" cy="1318" rx="20" ry="4"/>
+  </g>
+</svg>

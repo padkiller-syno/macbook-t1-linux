@@ -22,7 +22,8 @@ Base : ISO Kubuntu de [t2linux](https://wiki.t2linux.org/), noyau `7.3.5-1-t2-re
 | **Touch ID** | ✅ `t2-touchid` (KaiT2en) + invite sur la Touch Bar ; liaison `t2_ncm` réveillée au démarrage | [`touchid/`](touchid/), [`touchbar/`](touchbar/README.md) |
 | **Profils d'énergie** | ✅ réglages mesurés sur batterie (économie 2200 MHz sans turbo + EPP `balance_performance`) | [`energie/`](energie/) |
 | **Seuil de charge 80 %** | ✅ au démarrage et au branchement du chargeur ; touche « 100 % » sur la Touch Bar | [`systeme/`](systeme/) |
-| **Écran de démarrage** (LUKS) | ✅ thème « pomme » du 2016, corrigé pour la Touch Bar vue comme 2e écran | [`demarrage/`](demarrage/) |
+| **Écran de démarrage** (LUKS) | ✅ thème « manchot » (manchot blanc façon Mac, dessin CC0) ; Touch Bar vue comme 2e écran gérée | [`demarrage/`](demarrage/) |
+| **Écran de connexion** (SDDM) | ✅ thème « manchot » façon macOS : aurore australe, horloge, verre dépoli | [`connexion/`](connexion/) |
 | iGPU Intel pour l'écran interne | ❌ `apple-gmux` sans `force_igd` dans ce noyau ; réveil de la Radeon en D3cold → gel. Attendre la série apple-gmux/amdgpu d'André Eikmeyer | — |
 
 ## Pièges propres au T2
@@ -45,6 +46,10 @@ Base : ISO Kubuntu de [t2linux](https://wiki.t2linux.org/), noyau `7.3.5-1-t2-re
 - **Plymouth et la Touch Bar** : `appletbdrm` (60x2170) est dans l'initramfs et compte comme un écran ;
   `Window.GetWidth()` sans indice renvoie la plus petite largeur → thème centré sur 60 px. Le thème choisit le plus grand écran.
 - Kubuntu n'a pas `plymouth-set-default-theme` : le thème passe par l'alternative `default.plymouth`.
+- **Thème texte au lieu du splash** (« Kubuntu 26.04 » en mode texte) : Plymouth abandonne simpledrm dès qu'un « vrai »
+  pilote DRM apparaît — ici `appletbdrm`, que l'initramfs embarque — puis n'arrive pas à ouvrir la Touch Bar : plus aucun
+  écran graphique, repli sur le thème texte. Correctif : `demarrage/initramfs-sans-appletbdrm` (hook qui retire le module de
+  l'initramfs ; les modules n'y sont copiés qu'après les hooks, d'où l'appel à `apply_add_modules`).
 - **Jeux sous Wine** : le CPU (i7-8750H) atteint 100 °C ventilateurs au maximum et se bride. Un vieux client D3D9 (WoW 1.12)
   traduit par `wined3d` occupe deux cœurs (jeu + traduction en OpenGL) : DXVK (Vulkan RADV) supprime le second, le CPU
   redescend vers 90 °C et garde son turbo. Ubuntu ne fournit DXVK qu'en 64 bits : pour un jeu 32 bits, prendre `x32/d3d9.dll`
@@ -59,7 +64,8 @@ kubuntu-t2/
   energie/    mesure énergie/performance (RAPL, Radeon, batterie), résultats, service profil-energie-sync
   touchbar/   fournisseur KDE pour t1bridge, invite Touch ID (fprintd), unités, crochet de veille, README du portage
   touchid/    t2-ncm-reveil (service de démarrage)
-  demarrage/  installeur du thème Plymouth « pomme » (fichiers du thème dans ../debian13/demarrage/)
+  demarrage/  thème Plymouth « manchot » (manchot/ + install-manchot-kubuntu.sh) ; ancien installeur « pomme »
+  connexion/  thème SDDM « manchot » (manchot/ + install-manchot-sddm.sh)
   systeme/    correctifs du 20/11 (profils, t2-ncm-reveil, swapfile, règle amdgpu, i2c des écrans)
 ```
 

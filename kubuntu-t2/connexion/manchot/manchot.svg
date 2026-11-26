@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="236" viewBox="0 0 200 236">
+  <!-- Manchot stylisé (clin d'œil à Tux, la mascotte de Linux imaginée par Larry Ewing), dessin original pour ce dépôt.
+     Licence : CC0 1.0 (domaine public), https://creativecommons.org/publicdomain/zero/1.0/
+     Blanc sur fond noir : le noir est découpé dans le blanc (ventre, yeux, contours du bec et des pattes). -->
+  <path fill="#fff" d="M100 6C72 6 58 28 58 56C58 70 60 78 54 92C44 112 20 132 14 164C10 186 18 198 28 196C36 194 38 186 40 178C42 202 62 218 100 218C138 218 158 202 160 178C162 186 164 194 172 196C182 198 190 186 186 164C180 132 156 112 146 92C140 78 142 70 142 56C142 28 128 6 100 6Z"/>
+  <path fill="#000" d="M100 90C80 90 68 102 62 120C54 144 52 168 58 186C64 204 80 220 100 220C120 220 136 204 142 186C148 168 146 144 138 120C132 102 120 90 100 90Z"/>
+  <ellipse cx="85" cy="52" rx="9.5" ry="13.5" fill="#000"/>
+  <ellipse cx="115" cy="52" rx="9.5" ry="13.5" fill="#000"/>
+  <ellipse cx="88" cy="55" rx="4" ry="5.5" fill="#fff"/>
+  <ellipse cx="112" cy="55" rx="4" ry="5.5" fill="#fff"/>
+  <path fill="#fff" stroke="#000" stroke-width="5" stroke-linejoin="round" d="M70 82C78 72 90 68 100 68C110 68 122 72 130 82C124 92 112 98 100 98C88 98 76 92 70 82Z"/>
+  <path fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" d="M78 83C90 87 110 87 122 83"/>
+  <path fill="#fff" stroke="#000" stroke-width="6" stroke-linejoin="round" d="M30 218C26 204 42 192 62 194C80 196 96 206 96 220C96 230 80 232 62 232C44 232 33 228 30 218Z"/>
+  <path fill="#fff" stroke="#000" stroke-width="6" stroke-linejoin="round" d="M170 218C174 204 158 192 138 194C120 196 104 206 104 220C104 230 120 232 138 232C156 232 167 228 170 218Z"/>
+</svg>

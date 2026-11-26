@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=Manchot
+Description=Écran de connexion façon macOS, version Linux : aurore australe sur la banquise, horloge, verre dépoli
+Author=benoit
+License=CC0-1.0 (images) / GPL-2.0-or-later (QML)
+Type=sddm-theme
+Version=1.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=manchot
+Theme-API=2.0
+QtVersion=6

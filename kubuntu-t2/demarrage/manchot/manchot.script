@@ -1,0 +1,150 @@
+# Thème Plymouth « manchot » : manchot blanc (clin d’œil à Tux) sur fond noir, dans l'esprit du démarrage d'un Mac.
+# Saisie du mot de passe du disque façon macOS (pilule translucide, points, bouton flèche),
+# puis fine barre de progression sous le manchot. Images dessinées pour 2880x1800 (genere.py, logo manchot.svg en CC0).
+#
+# Plusieurs écrans et changements en cours de démarrage (MacBook Pro T2) :
+# - la Touch Bar (appletbdrm, 60x2170) est un écran pour Plymouth, et Window.GetWidth() sans indice renvoie la plus
+#   petite largeur → on prend le plus grand écran et on se place par rapport à son origine (X0, Y0) ;
+# - quand la Touch Bar ou le vrai pilote graphique arrive, Plymouth refait ses écrans (taille ou échelle HiDPI
+#   différentes) → la disposition est recalculée dès que la géométrie change (fonction de rafraîchissement).
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+src.logo = Image("manchot.png");
+src.champ_plein = Image("champ.png");
+src.champ_vide = Image("champ-vide.png");
+src.point = Image("point.png");
+src.fleche = Image("fleche.png");
+src.piste = Image("barre-piste.png");
+src.plein = Image("barre-plein.png");
+
+logo.sprite = Sprite();
+champ.sprite = Sprite();
+champ.sprite.SetOpacity(0);
+for (i = 0; i < 13; i++) {
+  points[i] = Sprite();
+  points[i].SetOpacity(0);
+}
+fleche.sprite = Sprite();
+fleche.sprite.SetOpacity(0);
+barre.sprite_piste = Sprite();
+barre.sprite_piste.SetOpacity(0);
+barre.sprite_plein = Sprite();
+barre.visible = 0;
+barre.progression = 0;
+saisie.bullets = -1;
+geo.w = -1;
+geo.h = -1;
+geo.x0 = -1;
+geo.y0 = -1;
+
+fun echelle(img) {
+  return img.Scale(Math.Int(img.GetWidth() * geo.k), Math.Int(img.GetHeight() * geo.k));
+}
+
+fun centrer_x(img) {
+  return geo.x0 + Math.Int((geo.w - img.GetWidth()) / 2);
+}
+
+fun dessiner_barre() {
+  l = Math.Int(barre.piste.GetWidth() * barre.progression);
+  if (l < barre.piste.GetHeight()) l = barre.piste.GetHeight();
+  barre.sprite_plein.SetImage(barre.plein.Scale(l, barre.piste.GetHeight()));
+}
+
+# Recalcule tailles et positions si le plus grand écran a changé (taille, origine ou échelle)
+fun disposer() {
+  grand = 0;
+  surface = 0;
+  for (i = 0; i < 8; i++) {
+    if (Window.GetWidth(i) * Window.GetHeight(i) > surface) {
+      surface = Window.GetWidth(i) * Window.GetHeight(i);
+      grand = i;
+    }
+  }
+  # Géométrie comparée valeur par valeur (plutôt qu'une clé texte) : recalcul seulement quand l'écran change.
+  if (Window.GetWidth(grand) != geo.w || Window.GetHeight(grand) != geo.h || Window.GetX(grand) != geo.x0 || Window.GetY(grand) != geo.y0) {
+    geo.w = Window.GetWidth(grand);
+    geo.h = Window.GetHeight(grand);
+    geo.x0 = Window.GetX(grand);
+    geo.y0 = Window.GetY(grand);
+    geo.k = geo.h / 1800;
+
+    # Manchot, légèrement au-dessus du centre
+    logo.image = echelle(src.logo);
+    logo.y = geo.y0 + Math.Int(geo.h / 2 - logo.image.GetHeight() * 0.8);
+    logo.sprite.SetImage(logo.image);
+    logo.sprite.SetPosition(centrer_x(logo.image), logo.y, 1);
+
+    # Champ du mot de passe
+    champ.plein = echelle(src.champ_plein);
+    champ.vide = echelle(src.champ_vide);
+    champ.x = centrer_x(champ.plein);
+    champ.y = logo.y + logo.image.GetHeight() + Math.Int(84 * geo.k);
+    if (saisie.bullets > 0) champ.sprite.SetImage(champ.vide);
+    else champ.sprite.SetImage(champ.plein);
+    champ.sprite.SetPosition(champ.x, champ.y, 2);
+
+    point.image = echelle(src.point);
+    for (i = 0; i < 13; i++) {
+      points[i].SetImage(point.image);
+      points[i].SetPosition(champ.x + Math.Int((28 + i * 24) * geo.k), champ.y + Math.Int((champ.plein.GetHeight() - point.image.GetHeight()) / 2), 3);
+    }
+
+    fleche.image = echelle(src.fleche);
+    fleche.sprite.SetImage(fleche.image);
+    fleche.sprite.SetPosition(champ.x + champ.plein.GetWidth() - fleche.image.GetWidth() - Math.Int(8 * geo.k), champ.y + Math.Int((champ.plein.GetHeight() - fleche.image.GetHeight()) / 2), 3);
+
+    # Barre de progression (affichée une fois le disque déverrouillé)
+    barre.piste = echelle(src.piste);
+    barre.plein = echelle(src.plein);
+    barre.x = centrer_x(barre.piste);
+    barre.y = logo.y + logo.image.GetHeight() + Math.Int(96 * geo.k);
+    barre.sprite_piste.SetImage(barre.piste);
+    barre.sprite_piste.SetPosition(barre.x, barre.y, 2);
+    barre.sprite_plein.SetPosition(barre.x, barre.y, 3);
+    if (barre.visible) dessiner_barre();
+  }
+}
+
+disposer();
+
+fun display_password_callback(prompt, bullets) {
+  disposer();
+  saisie.bullets = bullets;
+  barre.visible = 0;
+  barre.sprite_piste.SetOpacity(0);
+  barre.sprite_plein.SetOpacity(0);
+  if (bullets > 0) champ.sprite.SetImage(champ.vide);
+  else champ.sprite.SetImage(champ.plein);
+  champ.sprite.SetOpacity(1);
+  # 13 points au plus : au-delà ils passeraient sous le bouton flèche
+  for (i = 0; i < 13; i++) {
+    if (i < bullets) points[i].SetOpacity(1);
+    else points[i].SetOpacity(0);
+  }
+  if (bullets > 0) fleche.sprite.SetOpacity(1);
+  else fleche.sprite.SetOpacity(0);
+}
+
+fun display_normal_callback() {
+  disposer();
+  champ.sprite.SetOpacity(0);
+  fleche.sprite.SetOpacity(0);
+  for (i = 0; i < 13; i++) points[i].SetOpacity(0);
+  barre.visible = 1;
+  barre.sprite_piste.SetOpacity(1);
+}
+
+fun progress_callback(duree, progression) {
+  barre.progression = progression;
+  if (barre.visible) {
+    dessiner_barre();
+    barre.sprite_plein.SetOpacity(1);
+  }
+}
+
+Plymouth.SetRefreshFunction(disposer);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetBootProgressFunction(progress_callback);

@@ -1580,7 +1580,7 @@ index 0000000..58058cd
 +    }
 +}
 diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
-index 90cead9..dedc0e1 100644
+index 90cead9..ceea8a2 100644
 --- a/crates/t1-touchbar/src/builtin_renderer.rs
 +++ b/crates/t1-touchbar/src/builtin_renderer.rs
 @@ -18,13 +18,18 @@ use t1_touchbar_hw::wire::{
@@ -1604,7 +1604,7 @@ index 90cead9..dedc0e1 100644
  use crate::touch_id_overlay::TouchIdOverlay;
  
  const BUFFER_ID: u32 = 1;
-@@ -33,13 +38,28 @@ const MAX_PENDING_REQUESTS: usize = 64;
+@@ -33,13 +38,30 @@ const MAX_PENDING_REQUESTS: usize = 64;
  const SEND_ATTEMPTS: usize = 64;
  const SEND_RETRY_DELAY: Duration = Duration::from_millis(2);
  const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(5);
@@ -1625,6 +1625,8 @@ index 90cead9..dedc0e1 100644
  const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
 +/// Volume, lights and system pages go back to the main page after this idle time.
 +const PAGE_TIMEOUT: Duration = Duration::from_secs(6);
++/// The launcher page goes back to the main page when no application was picked.
++const APPS_TIMEOUT: Duration = Duration::from_secs(10);
 +/// System readings: every second on the system page, every two on the main page.
 +const SYSTEM_PAGE_INTERVAL: Duration = Duration::from_secs(1);
 +const SYSTEM_METER_INTERVAL: Duration = Duration::from_secs(2);
@@ -1633,7 +1635,7 @@ index 90cead9..dedc0e1 100644
  
  /// Static, redaction-safe failure from one hardware-service connection.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -71,7 +91,9 @@ impl std::error::Error for BuiltinRendererError {}
+@@ -71,7 +93,9 @@ impl std::error::Error for BuiltinRendererError {}
  
  /// Runs the built-in renderer and reconnects forever with capped backoff.
  pub fn run_forever(provider_path: Option<&Path>) {
@@ -1644,7 +1646,7 @@ index 90cead9..dedc0e1 100644
      let mut delay = INITIAL_RECONNECT_DELAY;
      loop {
          if let Err(error) = t1_platform::diagnostics::observe(
-@@ -125,7 +147,15 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
+@@ -125,7 +149,15 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
          if let Some(envelope) = connection.try_receive_service(Some(dimensions))? {
              session.handle_with_provider(envelope, &connection, provider)?;
          } else {
@@ -1661,7 +1663,7 @@ index 90cead9..dedc0e1 100644
          }
      }
  }
-@@ -305,6 +335,18 @@ fn desktop_stock_capabilities(state: DesktopState) -> StockCapabilities {
+@@ -305,6 +337,18 @@ fn desktop_stock_capabilities(state: DesktopState) -> StockCapabilities {
      if state.capabilities.contains(DesktopCapabilities::MEDIA) {
          capabilities = capabilities | StockCapabilities::MEDIA;
      }
@@ -1680,7 +1682,7 @@ index 90cead9..dedc0e1 100644
      capabilities
  }
  
-@@ -339,6 +381,26 @@ struct RendererSession {
+@@ -339,6 +383,26 @@ struct RendererSession {
      pending_desktop_state: Option<DesktopState>,
      display_off: bool,
      levels: StockLevels,
@@ -1707,7 +1709,7 @@ index 90cead9..dedc0e1 100644
      touch_id: TouchIdOverlay,
      overlay_state: Option<OverlayState>,
      overlay_visual_state: Option<OverlayState>,
-@@ -390,6 +452,23 @@ impl RendererSession {
+@@ -390,6 +454,23 @@ impl RendererSession {
              pending_desktop_state: None,
              display_off: false,
              levels: StockLevels::default(),
@@ -1731,7 +1733,7 @@ index 90cead9..dedc0e1 100644
              touch_id,
              overlay_state: None,
              overlay_visual_state: None,
-@@ -472,6 +551,9 @@ impl RendererSession {
+@@ -472,6 +553,9 @@ impl RendererSession {
                  }
                  let outcome = self.observe_input(frame)?;
                  self.dirty |= outcome.redraw;
@@ -1741,7 +1743,7 @@ index 90cead9..dedc0e1 100644
                  for action in outcome.actions {
                      self.dispatch(action, connection, provider)?;
                  }
-@@ -636,6 +718,9 @@ impl RendererSession {
+@@ -636,6 +720,9 @@ impl RendererSession {
          }
          match action {
              StockAction::StepDisplayBrightness(direction) => {
@@ -1751,7 +1753,7 @@ index 90cead9..dedc0e1 100644
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -648,6 +733,9 @@ impl RendererSession {
+@@ -648,6 +735,9 @@ impl RendererSession {
                  )
              }
              StockAction::StepKeyboardBacklight(direction) => {
@@ -1761,7 +1763,7 @@ index 90cead9..dedc0e1 100644
                  let feedback = self
                      .desktop_state
                      .capabilities
-@@ -661,7 +749,7 @@ impl RendererSession {
+@@ -661,7 +751,7 @@ impl RendererSession {
              }
              StockAction::ToggleMute => {
                  self.levels.muted = !self.levels.muted;
@@ -1770,7 +1772,7 @@ index 90cead9..dedc0e1 100644
                  dispatch_desktop(provider, DesktopAction::ToggleMute);
                  Ok(())
              }
-@@ -672,7 +760,7 @@ impl RendererSession {
+@@ -672,7 +762,7 @@ impl RendererSession {
                      StepDirection::Up => current.saturating_add(VOLUME_STEP_PERCENT).min(100),
                  };
                  self.levels.volume = Some(value);
@@ -1779,7 +1781,7 @@ index 90cead9..dedc0e1 100644
                  dispatch_desktop(provider, DesktopAction::SetVolume(value));
                  Ok(())
              }
-@@ -681,6 +769,8 @@ impl RendererSession {
+@@ -681,6 +771,8 @@ impl RendererSession {
                  Ok(())
              }
              StockAction::MediaPlayPause => {
@@ -1788,7 +1790,7 @@ index 90cead9..dedc0e1 100644
                  dispatch_desktop(provider, DesktopAction::MediaPlayPause);
                  Ok(())
              }
-@@ -688,6 +778,105 @@ impl RendererSession {
+@@ -688,6 +780,105 @@ impl RendererSession {
                  dispatch_desktop(provider, DesktopAction::MediaNext);
                  Ok(())
              }
@@ -1894,7 +1896,7 @@ index 90cead9..dedc0e1 100644
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -745,6 +934,8 @@ impl RendererSession {
+@@ -745,6 +936,8 @@ impl RendererSession {
              self.frame.as_mut_slice().fill(0);
              return Ok(());
          }
@@ -1903,7 +1905,7 @@ index 90cead9..dedc0e1 100644
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -754,7 +945,20 @@ impl RendererSession {
+@@ -754,7 +947,20 @@ impl RendererSession {
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
          self.stock
@@ -1925,7 +1927,7 @@ index 90cead9..dedc0e1 100644
              .map_err(|_| BuiltinRendererError::Frame)?;
          if self.overlay_opacity > 0 {
              let left = self.stock.escape_right();
-@@ -777,6 +981,9 @@ impl RendererSession {
+@@ -777,6 +983,9 @@ impl RendererSession {
                      .map_err(|_| BuiltinRendererError::Frame)?;
              }
          }
@@ -1935,7 +1937,7 @@ index 90cead9..dedc0e1 100644
          self.touch_id
              .render_with_progress(
                  &mut frame,
-@@ -793,6 +1000,9 @@ impl RendererSession {
+@@ -793,6 +1002,9 @@ impl RendererSession {
              return;
          }
          let state_changed = self.overlay_state != state;
@@ -1945,7 +1947,7 @@ index 90cead9..dedc0e1 100644
          self.overlay_state = state;
          self.enrollment_progress = progress;
          self.enrollment_progress_start = self.enrollment_progress_visual;
-@@ -832,6 +1042,12 @@ impl RendererSession {
+@@ -832,6 +1044,12 @@ impl RendererSession {
          self.now = now;
          self.advance_overlay_fade(now);
          self.advance_enrollment_progress(now);
@@ -1958,7 +1960,7 @@ index 90cead9..dedc0e1 100644
          if !self.display_off
              && !self.input.wait_for_touch_release
              && let Some(action) = self.input.take_repeat(now)
-@@ -841,6 +1057,129 @@ impl RendererSession {
+@@ -841,6 +1059,129 @@ impl RendererSession {
          self.submit_if_ready(connection)
      }
  
@@ -2088,7 +2090,7 @@ index 90cead9..dedc0e1 100644
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -888,7 +1227,154 @@ impl RendererSession {
+@@ -888,7 +1229,161 @@ impl RendererSession {
          self.dirty = true;
      }
  
@@ -2138,6 +2140,12 @@ index 90cead9..dedc0e1 100644
 +            && now.saturating_sub(self.page_touched_at) >= PAGE_TIMEOUT
 +        {
 +            self.set_page(Page::Main);
++        }
++        if self.stock.apps_open()
++            && self.input.is_idle()
++            && now.saturating_sub(self.page_touched_at) >= APPS_TIMEOUT
++        {
++            self.set_apps_page(false);
 +        }
 +    }
 +
@@ -2214,6 +2222,7 @@ index 90cead9..dedc0e1 100644
 +        let sampler = self.sampler.get_or_insert_with(SystemSampler::discover);
 +        let before = self.system.clone();
 +        sampler.sample(&mut self.system);
++        self.system.now_playing = crate::native_status::now_playing();
 +        self.system_sampled_at = Some(now);
 +        self.dirty |= self.system != before;
 +    }
@@ -2243,7 +2252,7 @@ index 90cead9..dedc0e1 100644
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -898,12 +1384,16 @@ impl RendererSession {
+@@ -898,12 +1393,16 @@ impl RendererSession {
              }
              self.dirty = true;
          }
@@ -2266,7 +2275,7 @@ index 90cead9..dedc0e1 100644
              return Ok(());
          }
          if !self.input.is_idle() {
-@@ -930,17 +1420,66 @@ impl RendererSession {
+@@ -930,17 +1429,66 @@ impl RendererSession {
              self.dimensions.height(),
              capabilities,
          )
@@ -2336,7 +2345,7 @@ index 90cead9..dedc0e1 100644
      fn allocate_request(&mut self, kind: PendingRequest) -> Result<u32, BuiltinRendererError> {
          if self.pending.len() >= MAX_PENDING_REQUESTS {
              return Err(BuiltinRendererError::Protocol);
-@@ -960,6 +1499,233 @@ impl RendererSession {
+@@ -960,6 +1508,233 @@ impl RendererSession {
      }
  }
  
@@ -2570,7 +2579,7 @@ index 90cead9..dedc0e1 100644
  const fn wire_step(direction: StepDirection) -> WireStepDirection {
      match direction {
          StepDirection::Down => WireStepDirection::Down,
-@@ -1150,6 +1916,18 @@ impl InputInterpreter {
+@@ -1150,6 +1925,18 @@ impl InputInterpreter {
              {
                  continue;
              }
@@ -2589,7 +2598,7 @@ index 90cead9..dedc0e1 100644
              let Some(action) = self.stock.action_for_gesture(gesture, self.fn_pressed) else {
                  continue;
              };
-@@ -1230,7 +2008,23 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+@@ -1230,7 +2017,23 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
          | StockAction::StepVolume(_)
          | StockAction::MediaPrevious
          | StockAction::MediaPlayPause
@@ -2614,7 +2623,7 @@ index 90cead9..dedc0e1 100644
      })
  }
  
-@@ -1411,6 +2205,7 @@ mod tests {
+@@ -1411,6 +2214,7 @@ mod tests {
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -2622,7 +2631,7 @@ index 90cead9..dedc0e1 100644
          };
          session
              .set_desktop_state(state)
-@@ -1425,7 +2220,9 @@ mod tests {
+@@ -1425,7 +2229,9 @@ mod tests {
                  dimensions().height(),
                  StockCapabilities::DISPLAY_BRIGHTNESS
                      | StockCapabilities::AUDIO
@@ -2633,7 +2642,7 @@ index 90cead9..dedc0e1 100644
              )
              .unwrap()
          );
-@@ -1440,12 +2237,32 @@ mod tests {
+@@ -1440,12 +2246,32 @@ mod tests {
              StockBar::new(
                  dimensions().width(),
                  dimensions().height(),
@@ -2667,7 +2676,7 @@ index 90cead9..dedc0e1 100644
      #[test]
      fn unchanged_provider_state_corrects_optimistic_audio_levels() {
          let mut session = session();
-@@ -1454,6 +2271,7 @@ mod tests {
+@@ -1454,6 +2280,7 @@ mod tests {
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -2675,7 +2684,7 @@ index 90cead9..dedc0e1 100644
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2302,7 @@ mod tests {
+@@ -1484,6 +2311,7 @@ mod tests {
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -2683,7 +2692,7 @@ index 90cead9..dedc0e1 100644
          };
          session
              .set_desktop_state(state)
-@@ -2042,7 +2861,7 @@ mod tests {
+@@ -2042,7 +2870,7 @@ mod tests {
      }
  
      #[test]
@@ -2692,7 +2701,7 @@ index 90cead9..dedc0e1 100644
          let dimensions = dimensions();
          let stock = StockBar::new(
              dimensions.width(),
-@@ -2051,37 +2870,16 @@ mod tests {
+@@ -2051,37 +2879,16 @@ mod tests {
          )
          .unwrap();
          let mut interpreter = InputInterpreter::new(dimensions, stock).unwrap();
@@ -3264,10 +3273,10 @@ index 43722b7..412311c 100644
  pub mod touch_id_overlay;
 diff --git a/crates/t1-touchbar/src/native_status.rs b/crates/t1-touchbar/src/native_status.rs
 new file mode 100644
-index 0000000..c1d0c3d
+index 0000000..b29823b
 --- /dev/null
 +++ b/crates/t1-touchbar/src/native_status.rs
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,722 @@
 +//! Native desktop status for the MacBookPro13,3 (GNOME + PipeWire) and the
 +//! MacBookPro15,1 (T2, KDE Plasma + PipeWire), replacing the
 +//! provider script's `status` operation that used to be spawned every second.
@@ -3540,6 +3549,7 @@ index 0000000..c1d0c3d
 +            self.player_checked = Some(Instant::now());
 +        }
 +        let Some(player) = self.player.clone() else {
++            publish_now_playing(None);
 +            return false;
 +        };
 +        let Some(status) = self
@@ -3547,6 +3557,7 @@ index 0000000..c1d0c3d
 +            .and_then(|value| String::try_from(value).ok())
 +        else {
 +            // player gone: look again on the next poll
++            publish_now_playing(None);
 +            self.player = None;
 +            self.player_checked = None;
 +            return false;
@@ -3560,10 +3571,13 @@ index 0000000..c1d0c3d
 +            .property(&player, PLAYER_PATH, PLAYER_INTERFACE, "Position")
 +            .and_then(|value| i64::try_from(value).ok())
 +            .and_then(|micros| u64::try_from(micros).ok());
-+        let length = self
++        let metadata = self
 +            .property(&player, PLAYER_PATH, PLAYER_INTERFACE, "Metadata")
-+            .and_then(|value| HashMap::<String, OwnedValue>::try_from(value).ok())
++            .and_then(|value| HashMap::<String, OwnedValue>::try_from(value).ok());
++        let length = metadata
++            .as_ref()
 +            .and_then(|metadata| metadata.get("mpris:length").and_then(track_length));
++        publish_now_playing(metadata.as_ref().and_then(track_label));
 +        if let (Some(position), Some(length)) = (position, length)
 +            && length > 0
 +        {
@@ -3609,6 +3623,39 @@ index 0000000..c1d0c3d
 +            gsettings_flag("org.gnome.settings-daemon.plugins.power", "ambient-enabled");
 +        self.settings.effects_bypassed = gsettings_flag("com.github.wwmm.easyeffects", "bypass");
 +    }
++}
++
++/// « Title — Artist » of the current MPRIS player, written by the status thread
++/// (the desktop state crossing threads is `Copy`, so it cannot carry text).
++static NOW_PLAYING: Mutex<Option<String>> = Mutex::new(None);
++
++fn publish_now_playing(label: Option<String>) {
++    if let Ok(mut slot) = NOW_PLAYING.lock() {
++        *slot = label;
++    }
++}
++
++/// Latest track label seen by the native status, if a player has one.
++#[must_use]
++pub fn now_playing() -> Option<String> {
++    NOW_PLAYING.lock().ok().and_then(|slot| slot.clone())
++}
++
++/// `xesam:title`, followed by the first `xesam:artist` when there is one.
++fn track_label(metadata: &HashMap<String, OwnedValue>) -> Option<String> {
++    let title = metadata
++        .get("xesam:title")
++        .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
++        .map(|title| title.trim().to_owned())
++        .filter(|title| !title.is_empty())?;
++    let artist = metadata
++        .get("xesam:artist")
++        .and_then(|value| Vec::<String>::try_from(value.try_clone().ok()?).ok())
++        .and_then(|artists| artists.into_iter().map(|artist| artist.trim().to_owned()).find(|artist| !artist.is_empty()));
++    Some(match artist {
++        Some(artist) => format!("{title} — {artist}"),
++        None => title,
++    })
 +}
 +
 +/// `mpris:length` is an int64 by the specification, but some players send uint64.
@@ -3954,10 +4001,10 @@ index 0000000..c1d0c3d
 +}
 diff --git a/crates/t1-touchbar/src/overlay_font.rs b/crates/t1-touchbar/src/overlay_font.rs
 new file mode 100644
-index 0000000..62fc58c
+index 0000000..3c26b02
 --- /dev/null
 +++ b/crates/t1-touchbar/src/overlay_font.rs
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,144 @@
 +//! Generated by `touchbar-font.py` from Inter Medium 4.1 (SIL OFL 1.1); do not edit by hand.
 +//! Fixed line height, per-glyph advance width, no kerning.
 +
@@ -4099,6 +4146,8 @@ index 0000000..62fc58c
 +    ('—', 20, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 223, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
 +    ('°', 9, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 57, 195, 242, 205, 77, 0, 0, 0, 44, 249, 251, 191, 246, 255, 69, 0, 0, 156, 255, 58, 0, 30, 251, 187, 0, 0, 185, 243, 5, 0, 0, 217, 217, 0, 0, 131, 255, 134, 25, 107, 255, 161, 0, 0, 13, 211, 255, 255, 255, 228, 27, 0, 0, 0, 8, 105, 151, 116, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
 +    ('·', 6, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 199, 205, 24, 0, 0, 81, 255, 255, 93, 0, 0, 12, 172, 178, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
++    ('↓', 17, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 91, 255, 127, 0, 0, 0, 2, 0, 0, 0, 0, 0, 89, 196, 14, 0, 0, 91, 255, 127, 0, 0, 5, 176, 119, 0, 0, 0, 0, 178, 255, 198, 13, 0, 91, 255, 127, 0, 4, 173, 255, 205, 7, 0, 0, 0, 7, 181, 255, 192, 7, 91, 255, 127, 1, 163, 255, 205, 17, 0, 0, 0, 0, 0, 7, 181, 255, 169, 71, 255, 104, 137, 255, 205, 17, 0, 0, 0, 0, 0, 0, 0, 7, 181, 255, 161, 255, 161, 255, 204, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 181, 255, 255, 255, 204, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 181, 255, 203, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 139, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
++    ('↑', 17, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 189, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 212, 255, 229, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 209, 252, 255, 252, 227, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 207, 255, 137, 255, 140, 251, 225, 33, 0, 0, 0, 0, 0, 0, 0, 16, 204, 255, 144, 73, 255, 108, 107, 255, 224, 31, 0, 0, 0, 0, 0, 14, 202, 255, 174, 2, 91, 255, 127, 0, 137, 255, 222, 29, 0, 0, 0, 0, 190, 255, 182, 7, 0, 91, 255, 127, 0, 0, 149, 255, 218, 7, 0, 0, 0, 70, 175, 7, 0, 0, 91, 255, 127, 0, 0, 1, 151, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
 +];
 diff --git a/crates/t1-touchbar/src/overlay_labels.rs b/crates/t1-touchbar/src/overlay_labels.rs
 index 06d714b..ae7644a 100644
@@ -8505,7 +8554,7 @@ index 6e733d7..a7f339f 100644
 +    pixels: CAMERA_OFF_PIXELS,
 +};
 diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
-index 4c0ae87..19f4d32 100644
+index 4c0ae87..5b7d3a2 100644
 --- a/crates/t1-touchbar/src/stock_slice.rs
 +++ b/crates/t1-touchbar/src/stock_slice.rs
 @@ -4,36 +4,143 @@ use std::{error::Error, fmt};
@@ -8831,7 +8880,7 @@ index 4c0ae87..19f4d32 100644
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -137,84 +389,164 @@ impl From<FramebufferError> for StockSliceError {
+@@ -137,84 +389,166 @@ impl From<FramebufferError> for StockSliceError {
      }
  }
  
@@ -8869,6 +8918,7 @@ index 4c0ae87..19f4d32 100644
 +    Memory,
 +    BatteryInfo,
 +    Gpu,
++    Network,
 +    Profile(PowerProfile),
 +    FullCharge,
 +    CallInfo,
@@ -8886,6 +8936,15 @@ index 4c0ae87..19f4d32 100644
      x: u32,
      width: u32,
 +    group: u8,
++}
++
++const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
++    Slot {
++        item,
++        x,
++        width,
++        group,
++    }
  }
  
 -const NORMAL_CONTROLS: [NativeControl; 10] = [
@@ -8939,15 +8998,6 @@ index 4c0ae87..19f4d32 100644
 -        x: 1_988,
 -        width: 182,
 -    },
-+const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
-+    Slot {
-+        item,
-+        x,
-+        width,
-+        group,
-+    }
-+}
-+
 +/// Escape, applications, lights, media, system meter, mute and volume.
 +const MAIN_PAGE: [Slot; 9] = [
 +    slot(Item::Apps, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
@@ -8959,8 +9009,8 @@ index 4c0ae87..19f4d32 100644
 +    slot(Item::SystemMeter, 1_070, 456, 3),
 +    slot(Item::Mute, 1_542, 140, 4),
 +    slot(Item::VolumePill, 1_690, 480, 4),
-+];
-+
+ ];
+ 
 +const VOLUME_PAGE: [Slot; 6] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
 +    slot(Item::Mute, 278, 140, 1),
@@ -8995,16 +9045,17 @@ index 4c0ae87..19f4d32 100644
 +    slot(Item::NightLight, 1_158, 136, 2),
 +    slot(Item::KeyboardSlider, 1_310, 664, 3),
 +    slot(Item::KeyboardToggle, 1_990, 180, 4),
- ];
- 
++];
++
 +/// The battery and Radeon readings open the energy page.
-+const SYSTEM_PAGE: [Slot; 6] = [
++const SYSTEM_PAGE: [Slot; 7] = [
 +    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
-+    slot(Item::CpuGraph, 278, 678, 1),
-+    slot(Item::Thermal, 972, 300, 2),
-+    slot(Item::Memory, 1_288, 240, 3),
-+    slot(Item::BatteryInfo, 1_544, 290, 4),
-+    slot(Item::Gpu, 1_850, 320, 5),
++    slot(Item::CpuGraph, 278, 592, 1),
++    slot(Item::Thermal, 886, 230, 2),
++    slot(Item::Memory, 1_132, 210, 3),
++    slot(Item::Network, 1_358, 270, 4),
++    slot(Item::BatteryInfo, 1_644, 230, 5),
++    slot(Item::Gpu, 1_890, 280, 6),
 +];
 +
 +/// Battery, Radeon, then the three power profiles (the Radeon level follows the
@@ -9058,7 +9109,7 @@ index 4c0ae87..19f4d32 100644
  }
  
  /// Pure fixed-geometry layout and hit testing for the maintained default.
-@@ -223,6 +555,10 @@ pub struct StockBar {
+@@ -223,6 +557,10 @@ pub struct StockBar {
      width: u32,
      height: u32,
      capabilities: StockCapabilities,
@@ -9069,7 +9120,7 @@ index 4c0ae87..19f4d32 100644
  }
  
  impl StockBar {
-@@ -241,10 +577,62 @@ impl StockBar {
+@@ -241,10 +579,62 @@ impl StockBar {
                  width,
                  height,
                  capabilities,
@@ -9132,7 +9183,7 @@ index 4c0ae87..19f4d32 100644
      #[must_use]
      pub const fn width(self) -> u32 {
          self.width
-@@ -273,17 +661,35 @@ impl StockBar {
+@@ -273,17 +663,35 @@ impl StockBar {
          self.render_pressed(frame, fn_held, levels, None)
      }
  
@@ -9170,7 +9221,7 @@ index 4c0ae87..19f4d32 100644
      ) -> Result<(), StockSliceError> {
          if frame.width() != self.width || frame.height() != self.height {
              return Err(StockSliceError::FrameGeometryMismatch);
-@@ -292,10 +698,25 @@ impl StockBar {
+@@ -292,10 +700,25 @@ impl StockBar {
          if fn_held {
              self.render_function_row(frame, pressed)
          } else {
@@ -9197,7 +9248,7 @@ index 4c0ae87..19f4d32 100644
      /// Maps a completed tap to one currently visible action.
      #[must_use]
      pub fn action_for_gesture(self, gesture: Gesture, fn_held: bool) -> Option<StockAction> {
-@@ -319,29 +740,703 @@ impl StockBar {
+@@ -319,45 +742,745 @@ impl StockBar {
          if contains(self.escape_bounds(), x, y) {
              return Some(StockAction::Escape);
          }
@@ -9285,6 +9336,7 @@ index 4c0ae87..19f4d32 100644
 +            | Item::Memory
 +            | Item::BatteryInfo
 +            | Item::Gpu
++            | Item::Network
 +            | Item::CallInfo => {
 +                return None;
 +            }
@@ -9364,17 +9416,21 @@ index 4c0ae87..19f4d32 100644
 +                }
 +                self.draw_highlight(frame, *item, levels, pressed)?;
 +                self.draw_item(frame, *item, levels, system)?;
-+            }
+             }
+-            let action = control_action(item.control);
+-            self.draw_plate(frame, item.bounds, action, pressed)?;
+-            let symbol = control_symbol(item.control);
+-            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
 +            if head.item == Item::MediaPrevious
 +                && let Some(progress) = levels.progress
 +            {
 +                self.draw_gauge(frame, capsule, progress, PROGRESS_FILL)?;
 +            }
 +            start = end;
-+        }
-+        Ok(())
-+    }
-+
+         }
+         Ok(())
+     }
+ 
 +    /// Pressed (or playing) shading of a key.
 +    fn draw_highlight(
 +        self,
@@ -9478,6 +9534,19 @@ index 4c0ae87..19f4d32 100644
 +                let color = if levels.mic_muted == Some(true) { MUTED_LABEL } else { PROGRESS_FILL };
 +                self.draw_icon_and_label(frame, bounds, Symbol::Call, &text, color)?;
 +            }
++            Item::SystemMeter
++                if levels.playing == Some(true) && system.now_playing.is_some() =>
++            {
++                // while a player plays, the meter shows the track (tap: system page as before)
++                let label = system.now_playing.as_deref().unwrap_or_default();
++                let margin = self.scaled_x(14);
++                let inner = Rectangle {
++                    x: bounds.x + margin,
++                    width: bounds.width.saturating_sub(2 * margin).max(1),
++                    ..bounds
++                };
++                self.draw_icon_and_label(frame, inner, Symbol::Play, label, LABEL)?;
++            }
 +            Item::SystemMeter => {
 +                stock_art::draw_symbol(frame, icon_zone, Symbol::Cpu, LABEL)?;
 +                let text_width = self.scaled_x(METER_TEXT_ZONE);
@@ -9578,11 +9647,7 @@ index 4c0ae87..19f4d32 100644
 +                let off = matches!(levels.keyboard_backlight, Some(0));
 +                let color = if off { BACKLIGHT_OFF_LABEL } else { LABEL };
 +                stock_art::draw_symbol(frame, bounds, Symbol::Keyboard, color)?;
-             }
--            let action = control_action(item.control);
--            self.draw_plate(frame, item.bounds, action, pressed)?;
--            let symbol = control_symbol(item.control);
--            stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
++            }
 +            Item::CpuGraph => {
 +                stock_art::draw_symbol(frame, icon_zone, Symbol::Cpu, LABEL)?;
 +                self.draw_history(frame, self.slider_track(bounds), system, 3)?;
@@ -9646,6 +9711,13 @@ index 4c0ae87..19f4d32 100644
 +                    (Symbol::Camera, "Caméra", DIM_LABEL)
 +                };
 +                self.draw_icon_and_label(frame, bounds, symbol, text, color)?;
++            }
++            Item::Network => {
++                let text = system.network_bytes_per_second.map_or_else(
++                    || "↓ – · ↑ –".to_owned(),
++                    |(received, sent)| format!("↓ {} · ↑ {}", rate_text(received), rate_text(sent)),
++                );
++                stock_art::draw_text(frame, bounds, &text, LABEL, Align::Center)?;
 +            }
 +            Item::Gpu => {
 +                let text = gpu_text(system, self.page);
@@ -9739,7 +9811,7 @@ index 4c0ae87..19f4d32 100644
 +                fill,
 +                fill,
 +            )?;
-         }
++        }
 +        let knob = self.scaled_y(SLIDER_KNOB).max(4);
 +        let centre = track.x + filled;
 +        stock_art::draw_gradient_plate(
@@ -9910,10 +9982,11 @@ index 4c0ae87..19f4d32 100644
 +            },
 +            SEPARATOR,
 +        )?;
-         Ok(())
-     }
- 
-@@ -350,14 +1445,19 @@ impl StockBar {
++        Ok(())
++    }
++
+     fn render_function_row(
+         self,
          frame: &mut Xrgb8888Frame<'_>,
          pressed: Option<StockAction>,
      ) -> Result<(), StockSliceError> {
@@ -9937,7 +10010,7 @@ index 4c0ae87..19f4d32 100644
          }
          Ok(())
      }
-@@ -366,19 +1466,16 @@ impl StockBar {
+@@ -366,19 +1489,16 @@ impl StockBar {
          self,
          frame: &mut Xrgb8888Frame<'_>,
          bounds: Rectangle,
@@ -9964,7 +10037,7 @@ index 4c0ae87..19f4d32 100644
          Ok(())
      }
  
-@@ -387,23 +1484,71 @@ impl StockBar {
+@@ -387,23 +1507,71 @@ impl StockBar {
              return None;
          }
          let slot = u32::try_from(
@@ -10041,7 +10114,7 @@ index 4c0ae87..19f4d32 100644
          let inset = self.scaled_x(5).min((right - left) / 2);
          let left_inset = if slot == 0 { 0 } else { inset };
          Rectangle {
-@@ -414,43 +1559,80 @@ impl StockBar {
+@@ -414,43 +1582,81 @@ impl StockBar {
          }
      }
  
@@ -10122,6 +10195,7 @@ index 4c0ae87..19f4d32 100644
 +            | Item::Memory
 +            | Item::BatteryInfo
 +            | Item::Gpu
++            | Item::Network
 +            | Item::Profile(_)
 +            | Item::FullCharge
 +            | Item::CallInfo
@@ -10143,7 +10217,7 @@ index 4c0ae87..19f4d32 100644
      }
  
      fn active_right(self) -> u32 {
-@@ -491,36 +1673,58 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
+@@ -491,36 +1697,71 @@ fn contains(bounds: Rectangle, x: u32, y: u32) -> bool {
          && y < bounds.y.saturating_add(bounds.height)
  }
  
@@ -10159,12 +10233,20 @@ index 4c0ae87..19f4d32 100644
 -        Control::Mute => StockAction::ToggleMute,
 -        Control::VolumeDown => StockAction::StepVolume(StepDirection::Down),
 -        Control::VolumeUp => StockAction::StepVolume(StepDirection::Up),
--    }
 +const fn is_slider(item: Item) -> bool {
 +    matches!(
 +        item,
 +        Item::VolumeSlider | Item::DisplaySlider | Item::KeyboardSlider
 +    )
++}
++
++/// CPU load from tenths of a percent: one decimal below 10 % (« 0,5 % »), whole above.
++fn cpu_text(tenths: u16) -> String {
++    if tenths < 100 {
++        format!("{},{} %", tenths / 10, tenths % 10)
++    } else {
++        format!("{} %", (tenths + 5) / 10)
+     }
  }
  
 -const fn control_symbol(control: Control) -> Symbol {
@@ -10179,15 +10261,6 @@ index 4c0ae87..19f4d32 100644
 -        Control::Mute => Symbol::Mute,
 -        Control::VolumeDown => Symbol::VolumeDown,
 -        Control::VolumeUp => Symbol::VolumeUp,
-+/// CPU load from tenths of a percent: one decimal below 10 % (« 0,5 % »), whole above.
-+fn cpu_text(tenths: u16) -> String {
-+    if tenths < 100 {
-+        format!("{},{} %", tenths / 10, tenths % 10)
-+    } else {
-+        format!("{} %", (tenths + 5) / 10)
-     }
- }
- 
 +fn percent_text(value: Option<u8>) -> String {
 +    value.map_or_else(|| "–".to_owned(), |value| format!("{value} %"))
 +}
@@ -10219,6 +10292,19 @@ index 4c0ae87..19f4d32 100644
 +    if parts.is_empty() { "GPU –".to_owned() } else { parts.join(" · ") }
 +}
 +
++/// Bytes per second, French decimal units: « 850 o/s », « 34 ko/s », « 1,2 Mo/s », « 12 Mo/s ».
++fn rate_text(bytes_per_second: u64) -> String {
++    match bytes_per_second {
++        0..1_000 => format!("{bytes_per_second} o/s"),
++        1_000..1_000_000 => format!("{} ko/s", (bytes_per_second + 500) / 1_000),
++        1_000_000..10_000_000 => {
++            let tenths = (bytes_per_second + 50_000) / 100_000;
++            format!("{},{} Mo/s", tenths / 10, tenths % 10)
++        }
++        _ => format!("{} Mo/s", (bytes_per_second + 500_000) / 1_000_000),
+     }
+ }
+ 
 +/// MiB as gigabytes with one decimal, French style.
 +fn gigabytes(mib: u32) -> String {
 +    tenths((mib * 10 + 512) / 1_024)
@@ -10227,7 +10313,7 @@ index 4c0ae87..19f4d32 100644
  const fn function_action(slot: u32) -> Option<StockAction> {
      Some(match slot {
          0 => StockAction::Escape,
-@@ -606,21 +1810,280 @@ mod tests {
+@@ -606,21 +1847,297 @@ mod tests {
      }
  
      #[test]
@@ -10345,7 +10431,7 @@ index 4c0ae87..19f4d32 100644
              );
 -            assert_eq!(action, Some(control_action(item.control)));
 +            assert_eq!(PowerProfile::from_name(profile.name()), Some(profile));
-         }
++        }
 +        assert_eq!(PowerProfile::from_name("turbo"), None);
 +        // « 100 % » only with a battery charge limit, between the Radeon and the profiles
 +        assert!(power.page_items().iter().all(|item| item.item != Item::FullCharge));
@@ -10430,7 +10516,7 @@ index 4c0ae87..19f4d32 100644
 +        for second in 0..HISTORY {
 +            let wave = (second * 37 % 23) as u16 * 4 + if second % 11 == 0 { 180 } else { 8 };
 +            system.cpu_history.push_back(wave);
-+        }
+         }
 +        system.temperature_c = Some(54);
 +        system.fan_rpm = Some(2_160);
 +        system.memory_mib = Some((5_222, 15_680));
@@ -10444,6 +10530,8 @@ index 4c0ae87..19f4d32 100644
 +        system.gpu_deciwatts = Some(70);
 +        system.gpu_temperature_c = Some(64);
 +        system.gpu_busy_percent = Some(81);
++        system.network_bytes_per_second = Some((12_345_678, 345_000));
++        system.now_playing = Some("Bohemian Rhapsody — Queen (Remastered 2011, version longue)".to_owned());
 +        for (name, page) in [
 +            ("main", Page::Main),
 +            ("volume", Page::Volume),
@@ -10464,6 +10552,21 @@ index 4c0ae87..19f4d32 100644
 +            }
 +            std::fs::write(format!("{dir}/touchbar-{name}.ppm"), ppm).unwrap();
 +        }
++        // main page while music plays, no call
++        let mut pixels = vec![0_u8; (NATIVE_WIDTH * NATIVE_HEIGHT * 4) as usize];
++        let mut frame = Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
++        let playing = StockLevels {
++            call: None,
++            ..levels
++        };
++        bar.with_page(Page::Main)
++            .render_page(&mut frame, false, playing, None, &[], &system)
++            .unwrap();
++        let mut ppm = format!("P6 {NATIVE_WIDTH} {NATIVE_HEIGHT} 255\n").into_bytes();
++        for chunk in pixels.chunks_exact(4) {
++            ppm.extend_from_slice(&[chunk[2], chunk[1], chunk[0]]);
++        }
++        std::fs::write(format!("{dir}/touchbar-lecture.ppm"), ppm).unwrap();
 +    }
 +
 +    #[test]
@@ -10520,7 +10623,7 @@ index 4c0ae87..19f4d32 100644
      }
  
      #[test]
-@@ -632,20 +2095,16 @@ mod tests {
+@@ -632,20 +2149,16 @@ mod tests {
              StockCapabilities::DISPLAY_BRIGHTNESS | StockCapabilities::KEYBOARD_BACKLIGHT,
          )
          .unwrap();
@@ -10551,7 +10654,7 @@ index 4c0ae87..19f4d32 100644
          assert_eq!(reduced.action_at(contact, false), None);
      }
  
-@@ -682,7 +2141,7 @@ mod tests {
+@@ -682,7 +2195,7 @@ mod tests {
          assert!(
              normal
                  .iter()
@@ -10562,10 +10665,10 @@ index 4c0ae87..19f4d32 100644
  
 diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
 new file mode 100644
-index 0000000..9aa9274
+index 0000000..a7ac0c9
 --- /dev/null
 +++ b/crates/t1-touchbar/src/system_info.rs
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,355 @@
 +//! System readings for the Touch Bar system meter and page: CPU load (with a
 +//! short history), CPU package temperature, fan speed, memory, battery and the
 +//! Radeon power level, power, temperature and load. Everything is read straight from `/proc` and `/sys`
@@ -10606,6 +10709,10 @@ index 0000000..9aa9274
 +    pub gpu_temperature_c: Option<u16>,
 +    /// Radeon load (`gpu_busy_percent`, 0..=100).
 +    pub gpu_busy_percent: Option<u8>,
++    /// Network throughput of the physical interfaces in bytes per second (received, sent).
++    pub network_bytes_per_second: Option<(u64, u64)>,
++    /// « Title — Artist » of the playing track (MPRIS), filled by the renderer.
++    pub now_playing: Option<String>,
 +}
 +
 +impl SystemInfo {
@@ -10620,6 +10727,8 @@ index 0000000..9aa9274
 +#[derive(Debug, Default)]
 +pub struct SystemSampler {
 +    previous_cpu: Option<CpuTimes>,
++    /// Received and sent bytes at the previous reading, with its time.
++    previous_network: Option<(u64, u64, std::time::Instant)>,
 +    temperature: Option<PathBuf>,
 +    fan: Option<PathBuf>,
 +    gpu_power: Option<PathBuf>,
@@ -10753,7 +10862,50 @@ index 0000000..9aa9274
 +            .battery
 +            .as_deref()
 +            .and_then(|dir| read_battery(dir, self.mains_online.as_deref()));
++        self.sample_network(info);
 +    }
++
++    /// Throughput since the previous reading; the first call only primes the counters.
++    fn sample_network(&mut self, info: &mut SystemInfo) {
++        let Some((received, sent)) = fs::read_to_string("/proc/net/dev")
++            .ok()
++            .map(|text| parse_net_dev(&text, |name| Path::new("/sys/class/net").join(name).join("device").exists()))
++        else {
++            info.network_bytes_per_second = None;
++            return;
++        };
++        let now = std::time::Instant::now();
++        info.network_bytes_per_second = self.previous_network.and_then(|(previous_received, previous_sent, at)| {
++            let millis = u64::try_from(now.duration_since(at).as_millis()).ok().filter(|ms| *ms > 0)?;
++            let rate = |now: u64, before: u64| now.saturating_sub(before) * 1_000 / millis;
++            Some((rate(received, previous_received), rate(sent, previous_sent)))
++        });
++        self.previous_network = Some((received, sent, now));
++    }
++}
++
++/// Sums received and sent bytes of the interfaces `physical` accepts in
++/// `/proc/net/dev`; `t2_ncm` (the link to the T2 chip) and `lo` never count.
++fn parse_net_dev(text: &str, physical: impl Fn(&str) -> bool) -> (u64, u64) {
++    let mut total = (0_u64, 0_u64);
++    for line in text.lines().skip(2) {
++        let Some((name, counters)) = line.split_once(':') else {
++            continue;
++        };
++        let name = name.trim();
++        if name == "lo" || name == "t2_ncm" || !physical(name) {
++            continue;
++        }
++        let fields: Vec<u64> = counters
++            .split_ascii_whitespace()
++            .map(|field| field.parse().unwrap_or(0))
++            .collect();
++        if let (Some(received), Some(sent)) = (fields.first(), fields.get(8)) {
++            total.0 = total.0.saturating_add(*received);
++            total.1 = total.1.saturating_add(*sent);
++        }
++    }
++    total
 +}
 +
 +fn read_number(path: &Path) -> Option<i64> {
@@ -10834,6 +10986,12 @@ index 0000000..9aa9274
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn network_sums_physical_interfaces_without_lo_and_t2_ncm() {
++        let text = "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\nenx01: 1000 9 0 0 0 0 0 0 200 3 0 0 0 0 0 0\nwlp3s0: 30 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0\nt2_ncm: 900 9 0 0 0 0 0 0 900 9 0 0 0 0 0 0\ndocker0: 50 1 0 0 0 0 0 0 50 1 0 0 0 0 0 0\n";
++        assert_eq!(parse_net_dev(text, |name| name != "docker0"), (1_030, 207));
++    }
 +
 +    #[test]
 +    fn cpu_load_comes_from_the_aggregate_line_difference() {

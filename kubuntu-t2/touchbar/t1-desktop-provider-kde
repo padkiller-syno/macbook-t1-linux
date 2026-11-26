@@ -131,7 +131,9 @@ case "${2:-}" in
   cycle-output)      cycle_output ;;
   toggle-effects)
     command -v easyeffects >/dev/null || exit 1
-    if [ "$(gsettings get com.github.wwmm.easyeffects bypass 2>/dev/null)" = true ]; then easyeffects -b 2; else easyeffects -b 1; fi ;;
+    # EasyEffects 8 (Qt) n'a plus de clé gsettings ni de lecture de l'état en CLI : on mémorise le contournement ici
+    f=${XDG_RUNTIME_DIR:-/tmp}/t1-easyeffects-bypass
+    if [ -e "$f" ]; then easyeffects -b 2 && rm -f "$f"; else easyeffects -b 1 && : > "$f"; fi ;;
   toggle-auto-brightness) exit 1 ;;   # pas de luminosité automatique dans Plasma
   toggle-night-light)     toggle_night_color ;;
   set-power-profile)

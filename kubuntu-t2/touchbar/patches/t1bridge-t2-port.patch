@@ -2028,7 +2028,7 @@ index 0000000..58058cd
 +    }
 +}
 diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
-index 90cead9..c09d25f 100644
+index 90cead9..032578b 100644
 --- a/crates/t1-touchbar/src/builtin_renderer.rs
 +++ b/crates/t1-touchbar/src/builtin_renderer.rs
 @@ -18,13 +18,18 @@ use t1_touchbar_hw::wire::{
@@ -2388,13 +2388,15 @@ index 90cead9..c09d25f 100644
              StockAction::Escape | StockAction::Function(_) => unreachable!(),
          }
      }
-@@ -718,6 +932,19 @@ impl RendererSession {
+@@ -718,6 +932,21 @@ impl RendererSession {
              return Ok(());
          }
          self.render()?;
 +        // Unchanged pixels (a sample that moves no pixel, an equal redraw) are
-+        // not sent: no copy to the panel, no USB transfer.
-+        let Some(damage) = frame_damage(
++        // not sent: no copy to the panel, no USB transfer. A changed frame is
++        // still sent whole: partial rectangles wedged the T2 panel (appletbdrm
++        // USB timeouts -110 within two minutes, 26/11/2026).
++        let Some(_changed) = frame_damage(
 +            &self.presented,
 +            self.frame.as_mut_slice(),
 +            self.stride,
@@ -2408,16 +2410,7 @@ index 90cead9..c09d25f 100644
          let frame_id = self.take_frame_id();
          let request_id = self.allocate_request(PendingRequest::Submit { frame_id })?;
          let message = Envelope {
-@@ -725,7 +952,7 @@ impl RendererSession {
-             message: ClientMessage::SubmitFrame(SubmitFrame {
-                 buffer_id: BUFFER_ID,
-                 frame_id,
--                damage: Vec::new(),
-+                damage,
-             }),
-         };
-         if let Err(error) = connection.send_request(&message, Some(self.dimensions), None) {
-@@ -745,6 +972,10 @@ impl RendererSession {
+@@ -745,6 +974,10 @@ impl RendererSession {
              self.frame.as_mut_slice().fill(0);
              return Ok(());
          }
@@ -2428,7 +2421,7 @@ index 90cead9..c09d25f 100644
          let mut frame = Xrgb8888Frame::new(
              self.dimensions.width(),
              self.dimensions.height(),
-@@ -754,7 +985,20 @@ impl RendererSession {
+@@ -754,7 +987,20 @@ impl RendererSession {
          .map_err(|_| BuiltinRendererError::Frame)?;
          let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
          self.stock
@@ -2450,7 +2443,7 @@ index 90cead9..c09d25f 100644
              .map_err(|_| BuiltinRendererError::Frame)?;
          if self.overlay_opacity > 0 {
              let left = self.stock.escape_right();
-@@ -777,6 +1021,9 @@ impl RendererSession {
+@@ -777,6 +1023,9 @@ impl RendererSession {
                      .map_err(|_| BuiltinRendererError::Frame)?;
              }
          }
@@ -2460,7 +2453,7 @@ index 90cead9..c09d25f 100644
          self.touch_id
              .render_with_progress(
                  &mut frame,
-@@ -793,6 +1040,9 @@ impl RendererSession {
+@@ -793,6 +1042,9 @@ impl RendererSession {
              return;
          }
          let state_changed = self.overlay_state != state;
@@ -2470,7 +2463,7 @@ index 90cead9..c09d25f 100644
          self.overlay_state = state;
          self.enrollment_progress = progress;
          self.enrollment_progress_start = self.enrollment_progress_visual;
-@@ -832,6 +1082,12 @@ impl RendererSession {
+@@ -832,6 +1084,12 @@ impl RendererSession {
          self.now = now;
          self.advance_overlay_fade(now);
          self.advance_enrollment_progress(now);
@@ -2483,7 +2476,7 @@ index 90cead9..c09d25f 100644
          if !self.display_off
              && !self.input.wait_for_touch_release
              && let Some(action) = self.input.take_repeat(now)
-@@ -841,6 +1097,129 @@ impl RendererSession {
+@@ -841,6 +1099,129 @@ impl RendererSession {
          self.submit_if_ready(connection)
      }
  
@@ -2613,7 +2606,7 @@ index 90cead9..c09d25f 100644
      fn advance_overlay_fade(&mut self, now: Duration) {
          if self.overlay_opacity == self.overlay_target_opacity {
              return;
-@@ -888,7 +1267,165 @@ impl RendererSession {
+@@ -888,7 +1269,165 @@ impl RendererSession {
          self.dirty = true;
      }
  
@@ -2779,7 +2772,7 @@ index 90cead9..c09d25f 100644
          // Display power follows the desktop immediately, even under an active
          // touch: a dark panel must not keep showing controls.
          if self.display_off != state.display_off {
-@@ -898,12 +1435,16 @@ impl RendererSession {
+@@ -898,12 +1437,16 @@ impl RendererSession {
              }
              self.dirty = true;
          }
@@ -2802,7 +2795,7 @@ index 90cead9..c09d25f 100644
              return Ok(());
          }
          if !self.input.is_idle() {
-@@ -930,17 +1471,67 @@ impl RendererSession {
+@@ -930,17 +1473,67 @@ impl RendererSession {
              self.dimensions.height(),
              capabilities,
          )
@@ -2873,7 +2866,7 @@ index 90cead9..c09d25f 100644
      fn allocate_request(&mut self, kind: PendingRequest) -> Result<u32, BuiltinRendererError> {
          if self.pending.len() >= MAX_PENDING_REQUESTS {
              return Err(BuiltinRendererError::Protocol);
-@@ -960,6 +1551,243 @@ impl RendererSession {
+@@ -960,6 +1553,243 @@ impl RendererSession {
      }
  }
  
@@ -3117,7 +3110,7 @@ index 90cead9..c09d25f 100644
  const fn wire_step(direction: StepDirection) -> WireStepDirection {
      match direction {
          StepDirection::Down => WireStepDirection::Down,
-@@ -1018,6 +1846,8 @@ struct InputInterpreter {
+@@ -1018,6 +1848,8 @@ struct InputInterpreter {
      pressed: Option<StockAction>,
      repeat: Option<RepeatState>,
      suppress_tap: Option<StockAction>,
@@ -3126,7 +3119,7 @@ index 90cead9..c09d25f 100644
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -1042,6 +1872,7 @@ impl InputInterpreter {
+@@ -1042,6 +1874,7 @@ impl InputInterpreter {
              pressed: None,
              repeat: None,
              suppress_tap: None,
@@ -3134,7 +3127,7 @@ index 90cead9..c09d25f 100644
          })
      }
  
-@@ -1150,6 +1981,20 @@ impl InputInterpreter {
+@@ -1150,6 +1983,20 @@ impl InputInterpreter {
              {
                  continue;
              }
@@ -3155,7 +3148,7 @@ index 90cead9..c09d25f 100644
              let Some(action) = self.stock.action_for_gesture(gesture, self.fn_pressed) else {
                  continue;
              };
-@@ -1157,6 +2002,26 @@ impl InputInterpreter {
+@@ -1157,6 +2004,26 @@ impl InputInterpreter {
                  self.suppress_tap = None;
                  continue;
              }
@@ -3182,7 +3175,7 @@ index 90cead9..c09d25f 100644
              if !actions.contains(&action) {
                  actions.push(action);
              }
-@@ -1230,10 +2095,70 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+@@ -1230,10 +2097,70 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
          | StockAction::StepVolume(_)
          | StockAction::MediaPrevious
          | StockAction::MediaPlayPause
@@ -3254,7 +3247,7 @@ index 90cead9..c09d25f 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -1411,6 +2336,7 @@ mod tests {
+@@ -1411,6 +2338,7 @@ mod tests {
              volume: Some(61),
              muted: true,
              display_off: false,
@@ -3262,7 +3255,7 @@ index 90cead9..c09d25f 100644
          };
          session
              .set_desktop_state(state)
-@@ -1425,7 +2351,9 @@ mod tests {
+@@ -1425,7 +2353,9 @@ mod tests {
                  dimensions().height(),
                  StockCapabilities::DISPLAY_BRIGHTNESS
                      | StockCapabilities::AUDIO
@@ -3273,7 +3266,7 @@ index 90cead9..c09d25f 100644
              )
              .unwrap()
          );
-@@ -1440,12 +2368,40 @@ mod tests {
+@@ -1440,12 +2370,40 @@ mod tests {
              StockBar::new(
                  dimensions().width(),
                  dimensions().height(),
@@ -3315,7 +3308,7 @@ index 90cead9..c09d25f 100644
      #[test]
      fn unchanged_provider_state_corrects_optimistic_audio_levels() {
          let mut session = session();
-@@ -1454,6 +2410,7 @@ mod tests {
+@@ -1454,6 +2412,7 @@ mod tests {
              volume: Some(42),
              muted: false,
              display_off: false,
@@ -3323,7 +3316,7 @@ index 90cead9..c09d25f 100644
          };
          session
              .set_desktop_state(state)
-@@ -1484,6 +2441,7 @@ mod tests {
+@@ -1484,6 +2443,7 @@ mod tests {
              volume: Some(50),
              muted: false,
              display_off: false,
@@ -3331,7 +3324,7 @@ index 90cead9..c09d25f 100644
          };
          session
              .set_desktop_state(state)
-@@ -1918,6 +2876,79 @@ mod tests {
+@@ -1918,6 +2878,79 @@ mod tests {
          );
      }
  
@@ -3411,7 +3404,7 @@ index 90cead9..c09d25f 100644
      #[test]
      fn cancellation_on_press_deduplicates_contacts_and_never_repeats_on_release() {
          let active = Some(OverlayState::Authenticate);
-@@ -2042,7 +3073,7 @@ mod tests {
+@@ -2042,7 +3075,7 @@ mod tests {
      }
  
      #[test]
@@ -3420,7 +3413,7 @@ index 90cead9..c09d25f 100644
          let dimensions = dimensions();
          let stock = StockBar::new(
              dimensions.width(),
-@@ -2051,37 +3082,19 @@ mod tests {
+@@ -2051,37 +3084,19 @@ mod tests {
          )
          .unwrap();
          let mut interpreter = InputInterpreter::new(dimensions, stock).unwrap();

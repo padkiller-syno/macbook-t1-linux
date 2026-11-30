@@ -15,10 +15,16 @@ SINK=@DEFAULT_AUDIO_SINK@
 CACHE=${XDG_RUNTIME_DIR:-/tmp}/t1-desktop-provider.cache
 CACHE_TTL=5
 
-player() {  # premier lecteur MPRIS présent sur le bus de session
-  local names
+player() {  # lecteur MPRIS qui joue (comme le relevé de la Touch Bar), sinon le premier du bus
+  local names name first=""
   names=$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListNames 2>/dev/null)
-  [[ $names =~ \"(org\.mpris\.MediaPlayer2\.[^\"]*)\" ]] && echo "${BASH_REMATCH[1]}"
+  for name in $(grep -o '"org\.mpris\.MediaPlayer2\.[^"]*"' <<<"$names" | tr -d '"'); do
+    [ -n "$first" ] || first=$name
+    if [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player PlaybackStatus 2>/dev/null)" = 's "Playing"' ]; then
+      echo "$name"; return
+    fi
+  done
+  [ -n "$first" ] && echo "$first"
 }
 
 mpris() {  # mpris <Méthode>

@@ -33,6 +33,8 @@ RUNTIME = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "t1bridge-plex
 CACHE = os.path.join(RUNTIME, "cache.json")
 CLIENT = "t1bridge-touchbar"
 COVER = 52            # pochettes carrées, en pixels Touch Bar (hauteur utile 60)
+WIDE_MAX = 96         # largeur max. d'une miniature de vidéo (16:9 → 92), limite du rendu
+PLEXAMP = "org.mpris.MediaPlayer2.Plexamp"
 QUEUE = 4             # titres suivants montrés
 WAVE = 96             # points de la forme d'onde
 COVER_BUDGET = 0.6    # s par appel pour les pochettes de la file (les autres viendront au suivant)
@@ -113,24 +115,26 @@ def cover_path(key):
     return os.path.join(RUNTIME, "c-" + hashlib.sha1(key.encode()).hexdigest()[:16] + ".rgba")
 
 
-def rounded_rgba(pixels, size, radius=7):
+def rounded_rgba(pixels, width, height, radius=7):
     """RGB(A) GdkPixbuf → RGBA avec coins arrondis (alpha adouci sur un pixel)."""
-    out = bytearray(size * size * 4)
+    out = bytearray(width * height * 4)
     channels, stride, data = pixels
-    for y in range(size):
-        for x in range(size):
+    for y in range(height):
+        for x in range(width):
             i = y * stride + x * channels
-            o = (y * size + x) * 4
+            o = (y * width + x) * 4
             out[o:o + 3] = data[i:i + 3]
-            dx = max(radius - x - 0.5, x + 0.5 - (size - radius), 0)
-            dy = max(radius - y - 0.5, y + 0.5 - (size - radius), 0)
+            dx = max(radius - x - 0.5, x + 0.5 - (width - radius), 0)
+            dy = max(radius - y - 0.5, y + 0.5 - (height - radius), 0)
             d = (dx * dx + dy * dy) ** 0.5 - radius
             out[o + 3] = 255 if d <= -1 else 0 if d >= 0 else int(-d * 255)
     return bytes(out)
 
 
-def write_cover(key, image_bytes=None, file_path=None):
-    """Convertit une image (octets ou fichier) en RGBA COVER×COVER ; renvoie le chemin, ou None."""
+def write_cover(key, image_bytes=None, file_path=None, wide=False):
+    """Convertit une image (octets ou fichier) en RGBA COVER×COVER ; renvoie le chemin, ou None.
+
+    wide : garde le format de l'image (miniature de vidéo 16:9 → WIDE_MAX×COVER), hauteur COVER."""
     path = cover_path(key)
     if os.path.exists(path):
         return path
@@ -145,12 +149,14 @@ def write_cover(key, image_bytes=None, file_path=None):
             loader.write(image_bytes)
             loader.close()
             pixbuf = loader.get_pixbuf()
-        side = min(pixbuf.get_width(), pixbuf.get_height())
-        pixbuf = pixbuf.new_subpixbuf((pixbuf.get_width() - side) // 2, (pixbuf.get_height() - side) // 2,
-                                      side, side)
-        pixbuf = pixbuf.scale_simple(COVER, COVER, GdkPixbuf.InterpType.HYPER)
+        w, h = pixbuf.get_width(), pixbuf.get_height()
+        width = min(max(round(COVER * w / h), COVER), WIDE_MAX) if wide else COVER
+        # recadrage au centre au format width:COVER
+        crop_w, crop_h = (w, round(w * COVER / width)) if w * COVER < h * width else (round(h * width / COVER), h)
+        pixbuf = pixbuf.new_subpixbuf((w - crop_w) // 2, (h - crop_h) // 2, crop_w, crop_h)
+        pixbuf = pixbuf.scale_simple(width, COVER, GdkPixbuf.InterpType.HYPER)
         data = pixbuf.get_pixels() if hasattr(pixbuf, "get_pixels") else pixbuf.read_pixel_bytes().get_data()
-        rgba = rounded_rgba((pixbuf.get_n_channels(), pixbuf.get_rowstride(), bytes(data)), COVER)
+        rgba = rounded_rgba((pixbuf.get_n_channels(), pixbuf.get_rowstride(), bytes(data)), width, COVER)
     except Exception:
         return None
     tmp = path + ".tmp"
@@ -188,16 +194,75 @@ def accent_of(path):
     return f"{r:02x}{g:02x}{b:02x}"
 
 
-def mpris_art():
-    """Pochette du morceau en cours selon MPRIS (fichier local de Plexamp)."""
+def mpris(name, prop):
+    """Propriété MPRIS (Player) d'un lecteur, ou None."""
     try:
-        out = subprocess.run(["busctl", "--user", "--json=short", "get-property", "org.mpris.MediaPlayer2.Plexamp",
-                              "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"],
+        out = subprocess.run(["busctl", "--user", "--json=short", "get-property", name, "/org/mpris/MediaPlayer2",
+                              "org.mpris.MediaPlayer2.Player", prop],
                              capture_output=True, text=True, timeout=1, check=True).stdout
-        url = json.loads(out)["data"].get("mpris:artUrl", {}).get("data", "")
+        return json.loads(out)["data"]
     except Exception:
         return None
-    return urllib.parse.unquote(url[7:]) if url.startswith("file://") else None
+
+
+def art_file(metadata):
+    """Fichier local de l'image MPRIS (mpris:artUrl en file://), ou None."""
+    url = (metadata or {}).get("mpris:artUrl", {}).get("data", "")
+    path = urllib.parse.unquote(url[7:]) if url.startswith("file://") else None
+    return path if path and os.path.isfile(path) else None
+
+
+def mpris_art():
+    """Pochette du morceau en cours selon MPRIS (fichier local de Plexamp)."""
+    return art_file(mpris(PLEXAMP, "Metadata"))
+
+
+def other_player():
+    """Autre lecteur MPRIS (navigateur : YouTube…) : le premier qui joue, sinon le premier en pause.
+    Renvoie (statut, métadonnées, position en µs), ou None."""
+    try:
+        out = subprocess.run(["busctl", "--user", "list", "--no-legend"], capture_output=True, text=True,
+                             timeout=1, check=True).stdout
+    except Exception:
+        return None
+    names = [line.split()[0] for line in out.splitlines()
+             if line.startswith("org.mpris.MediaPlayer2.") and not line.startswith(PLEXAMP + " ")]
+    found = None
+    for name in names:
+        status = mpris(name, "PlaybackStatus")
+        if status == "Playing" or (status == "Paused" and found is None):
+            found = (name, status)
+            if status == "Playing":
+                break
+    if found is None:
+        return None
+    name, status = found
+    return status, mpris(name, "Metadata") or {}, mpris(name, "Position") or 0
+
+
+def other_state(player):
+    """État « clé valeur » d'un autre lecteur : titre, artiste (chaîne), miniature ; durée si connue."""
+    status, metadata, position = player
+    field = lambda key: metadata.get(key, {}).get("data")
+    artists = field("xesam:artist") or []
+    length = int(field("mpris:length") or 0) // 1000
+    lines = [f"state {'playing' if status == 'Playing' else 'paused'}",
+             f"title {clean(field('xesam:title'))}",
+             f"artist {clean(artists[0] if artists else '')}",
+             f"album {clean(field('xesam:album'))}",
+             f"time {int(position) // 1000 if length else 0}",
+             f"duration {length}"]
+    art = art_file(metadata)
+    if art:
+        stat = os.stat(art)   # Firefox réécrit le même fichier d'une vidéo à l'autre
+        cover = write_cover(f"art:{art}:{stat.st_mtime_ns}:{stat.st_size}", file_path=art, wide=True)
+        if cover:
+            lines.append(f"cover {cover}")
+            accent = accent_of(cover)
+            if accent:
+                lines.append(f"accent {accent}")
+    lines.append("server 0")
+    return lines
 
 
 # --- état ------------------------------------------------------------------------------------------------
@@ -219,6 +284,14 @@ def wave_hex(levels):
 def state():
     os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
     info, track = timeline()
+    plexamp_playing = info is not None and track is not None and info.get("state") == "playing"
+    if not plexamp_playing:
+        # Plexamp arrêté ou en pause : un autre lecteur qui joue (vidéo YouTube…) passe devant
+        player = other_player()
+        if player and (player[0] == "Playing" or info is None or track is None):
+            out = "\n".join(other_state(player)) + "\n"
+            sys.stdout.write(out.encode("utf-8")[:4000].decode("utf-8", "ignore"))
+            return 0
     if info is None or track is None:
         print("state stopped")
         return 0

@@ -1,0 +1,231 @@
+#!/usr/bin/python3 -I
+"""Accueil de la Touch Bar : prochain rendez-vous et météo, écrits pour t1-touchbar.
+
+  t1-agenda          met à jour $XDG_RUNTIME_DIR/t1-agenda (lancé par t1-agenda.timer toutes les 5 min)
+  t1-agenda show     affiche le fichier produit
+
+Fichier produit (lignes « clé valeur », remplacé d'un coup, réécrit seulement s'il change) :
+  event_start <epoch>   event_end <epoch>   event_title <texte>
+  weather_temp <°C>     weather_icon <clear|few-clouds|overcast|fog|showers|snow|storm>[-night]
+  forecast <heure> <°C> <icône>   (×3 : prévision à +3, +6 et +9 h)
+
+Sources :
+  - agendas GNOME (evolution-data-server, donc aussi les comptes en ligne Google…) : premier événement
+    à heure fixe pas encore terminé dans les 7 jours, récurrences comprises ; journées entières ignorées ;
+  - météo : Open-Meteo (sans compte), pour la ville de GNOME Météo (`org.gnome.Weather locations`,
+    coordonnées de la ville seulement), au plus une requête par 30 min (cache ~/.cache/t1bridge/meteo.json).
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+OUT = os.path.join(RUNTIME, "t1-agenda")
+CACHE = os.path.expanduser("~/.cache/t1bridge/meteo.json")
+WEATHER_TTL = 30 * 60
+HORIZON = 7 * 24 * 3600
+TITLE_MAX = 48
+
+
+def next_event(now):
+    """(début, fin, titre) du prochain événement à heure fixe non terminé, ou None."""
+    try:
+        import gi
+        gi.require_version("ECal", "2.0")
+        gi.require_version("EDataServer", "1.2")
+        gi.require_version("ICalGLib", "3.0")
+        from gi.repository import ECal, EDataServer, ICalGLib
+    except (ImportError, ValueError):
+        return None
+    registry = EDataServer.SourceRegistry.new_sync(None)
+    best = None
+    local = ICalGLib.Timezone.get_builtin_timezone(os.environ.get("TZ") or _system_zone()) \
+        or ICalGLib.Timezone.get_utc_timezone()
+    for source in registry.list_enabled(EDataServer.SOURCE_EXTENSION_CALENDAR):
+        ext = source.get_extension(EDataServer.SOURCE_EXTENSION_CALENDAR)
+        if hasattr(ext, "get_selected") and not ext.get_selected():
+            continue
+        try:
+            client = ECal.Client.connect_sync(source, ECal.ClientSourceType.EVENTS, 10, None)
+        except Exception:
+            continue
+        found = []
+
+        def seen(comp, start, end, *_):
+            if start.is_date():
+                return True
+            zone = start.get_timezone() or local
+            begin = start.as_timet_with_zone(zone)
+            finish = end.as_timet_with_zone(end.get_timezone() or zone) if end else begin
+            if finish <= now:
+                return True
+            if comp.get_status() == ICalGLib.PropertyStatus.CANCELLED:
+                return True
+            title = (comp.get_summary() or "").strip()
+            found.append((begin, finish, title))
+            return True
+
+        try:
+            client.generate_instances_sync(int(now) - 24 * 3600, int(now) + HORIZON, None, seen)
+        except Exception:
+            continue
+        for item in found:
+            if best is None or item[0] < best[0]:
+                best = item
+    return best
+
+
+def _system_zone():
+    try:
+        return os.path.realpath("/etc/localtime").split("/zoneinfo/", 1)[1]
+    except (IndexError, OSError):
+        return "UTC"
+
+
+def location():
+    """(latitude, longitude) en degrés de la première ville de GNOME Météo."""
+    out = subprocess.run(["gsettings", "get", "org.gnome.Weather", "locations"],
+                         capture_output=True, text=True).stdout
+    numbers = []
+    token = ""
+    for ch in out:
+        if ch in "-0123456789.e":
+            token += ch
+        else:
+            if token.strip("-.e"):
+                numbers.append(token)
+            token = ""
+    # (version, <(nom, code, bool, [(lat, lon)] station, [(lat, lon)] ville)>) : la ville = 2e paire
+    floats = [float(n) for n in numbers if "." in n]
+    if len(floats) >= 4:
+        lat, lon = floats[2], floats[3]
+    elif len(floats) >= 2:
+        lat, lon = floats[0], floats[1]
+    else:
+        return None
+    return round(math.degrees(lat), 2), round(math.degrees(lon), 2)
+
+
+def icon_for(code, is_day):
+    if code in (0, 1):
+        name = "clear"
+    elif code == 2:
+        name = "few-clouds"
+    elif code == 3:
+        name = "overcast"
+    elif code in (45, 48):
+        name = "fog"
+    elif code in (71, 73, 75, 77, 85, 86):
+        name = "snow"
+    elif code in (95, 96, 99):
+        name = "storm"
+    elif 51 <= code <= 82:
+        name = "showers"
+    else:
+        name = "overcast"
+    if not is_day and name in ("clear", "few-clouds"):
+        name += "-night"
+    return name
+
+
+def weather(now):
+    try:
+        with open(CACHE) as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = {}
+    place = location()
+    if place is None:
+        return None
+    fresh = now - cache.get("at", 0) < WEATHER_TTL and cache.get("place") == list(place)
+    if not fresh and now - cache.get("failed", 0) > 5 * 60:
+        url = ("https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
+               "&current=temperature_2m,weather_code,is_day"
+               "&hourly=temperature_2m,weather_code,is_day&forecast_hours=12"
+               "&timezone=auto&timeformat=unixtime" % place)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "t1-agenda"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.load(resp)
+            current, hourly = data["current"], data.get("hourly", {})
+            hours = [
+                {"at": int(t), "temp": round(temp), "icon": icon_for(int(code), bool(day))}
+                for t, temp, code, day in zip(hourly.get("time", []), hourly.get("temperature_2m", []),
+                                              hourly.get("weather_code", []), hourly.get("is_day", []))
+                if temp is not None and code is not None
+            ]
+            cache = {"at": now, "place": list(place),
+                     "temp": round(current["temperature_2m"]),
+                     "icon": icon_for(int(current["weather_code"]), bool(current["is_day"])),
+                     "hours": hours}
+        except Exception:
+            cache["failed"] = now
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        with open(CACHE + ".tmp", "w") as fh:
+            json.dump(cache, fh)
+        os.replace(CACHE + ".tmp", CACHE)
+    # au-delà de 3 h, une météo périmée n'est plus montrée
+    if "temp" not in cache or now - cache.get("at", 0) > 3 * 3600:
+        return None
+    # prévision : les heures pleines à +3, +6 et +9 h
+    forecast = []
+    for step in (3, 6, 9):
+        target = now + step * 3600
+        best = min(cache.get("hours", []), key=lambda h: abs(h["at"] - target), default=None)
+        if best and abs(best["at"] - target) <= 3600:
+            label = time.strftime("%Hh", time.localtime(best["at"])).lstrip("0") or "0h"
+            forecast.append((label, best["temp"], best["icon"]))
+    return cache["temp"], cache["icon"], forecast
+
+
+DAYS = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."]
+
+
+def when_label(start, now):
+    """« 15:00 », « Demain 15:00 », « Mer. 15:00 » (heure locale, jour relatif à maintenant)."""
+    begin, today = time.localtime(start), time.localtime(now)
+    days = (time.mktime((begin.tm_year, begin.tm_mon, begin.tm_mday, 12, 0, 0, 0, 0, -1))
+            - time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 12, 0, 0, 0, 0, -1))) // 86400
+    clock = time.strftime("%H:%M", begin)
+    if days <= 0:
+        return clock
+    if days == 1:
+        return f"Demain {clock}"
+    return f"{DAYS[begin.tm_wday]} {clock}"
+
+
+def main():
+    if sys.argv[1:] == ["show"]:
+        try:
+            print(open(OUT).read(), end="")
+        except OSError:
+            pass
+        return
+    now = time.time()
+    lines = []
+    event = next_event(now)
+    if event:
+        title = " ".join(event[2].split())[:TITLE_MAX] or "(sans titre)"
+        lines += [f"event_start {int(event[0])}", f"event_end {int(event[1])}",
+                  f"event_when {when_label(event[0], now)}", f"event_title {title}"]
+    meteo = weather(now)
+    if meteo:
+        lines += [f"weather_temp {meteo[0]}", f"weather_icon {meteo[1]}"]
+        lines += [f"forecast {label} {temp} {icon}" for label, temp, icon in meteo[2]]
+    text = "\n".join(lines) + "\n"
+    try:
+        if open(OUT).read() == text:
+            return
+    except OSError:
+        pass
+    with open(OUT + ".tmp", "w") as fh:
+        fh.write(text)
+    os.replace(OUT + ".tmp", OUT)
+
+
+if __name__ == "__main__":
+    main()

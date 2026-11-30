@@ -1,0 +1,7 @@
+[Unit]
+Description=Vérifie que le DSP haut-parleurs T2 (t2-dsp) est chargé
+After=pipewire.service wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/t2-dsp-garde

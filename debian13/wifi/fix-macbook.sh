@@ -14,7 +14,7 @@ wifi() {
   echo 'options brcmfmac feature_disable=0x82000 roamoff=1' > /etc/modprobe.d/brcmfmac-mbp.conf
   # Économie d'énergie wifi désactivée (cause de latence et pertes)
   mkdir -p /etc/NetworkManager/conf.d
-  printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/wifi-powersave-off.conf
+  printf '[connection]\nwifi.powersave = 3\n' > /etc/NetworkManager/conf.d/wifi-powersave-on.conf
   echo "   -> redémarre (ou: modprobe -r brcmfmac_wcc brcmfmac && modprobe brcmfmac && systemctl restart NetworkManager)"
 }
 

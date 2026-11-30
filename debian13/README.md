@@ -50,7 +50,7 @@ radio) pour cette carte → le front-end radio est mal piloté
    `/lib/firmware/brcm/brcmfmac43602-pcie.txt` **et**
    `brcmfmac43602-pcie.Apple Inc.-MacBookPro13,3.txt` → `wifi/fix-wifi-nvram.sh`.
 2. `options brcmfmac feature_disable=0x82000 roamoff=1`, régulation FR,
-   `wifi.powersave = 2` dans NetworkManager → `wifi/fix-macbook.sh wifi`.
+   `wifi.powersave = 3` (économie activée ; 2 = coupée jusqu’au 30/11, sans utilité mesurée) dans NetworkManager → `wifi/fix-macbook.sh wifi`.
 
 **Résultat** : 5 GHz (canal 64), -55 dBm, 405 Mbit/s en réception.
 Le NVRAM est le vrai correctif ; les options seules ne changeaient rien.

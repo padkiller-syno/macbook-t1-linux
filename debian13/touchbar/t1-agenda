@@ -7,7 +7,7 @@
 Fichier produit (lignes « clé valeur », remplacé d'un coup, réécrit seulement s'il change) :
   event_start <epoch>   event_end <epoch>   event_title <texte>
   weather_temp <°C>     weather_icon <clear|few-clouds|overcast|fog|showers|snow|storm>[-night]
-  forecast <heure> <°C> <icône>   (×3 : prévision à +3, +6 et +9 h)
+  forecast <heure> <°C> <icône>   (×3 : maintenant, +3 et +6 h)
 
 Sources :
   - agendas GNOME (evolution-data-server, donc aussi les comptes en ligne Google…) : premier événement
@@ -171,9 +171,10 @@ def weather(now):
     # au-delà de 3 h, une météo périmée n'est plus montrée
     if "temp" not in cache or now - cache.get("at", 0) > 3 * 3600:
         return None
-    # prévision : les heures pleines à +3, +6 et +9 h
-    forecast = []
-    for step in (3, 6, 9):
+    # l'heure en cours (météo actuelle), puis les heures pleines à +3 et +6 h
+    hour_now = time.strftime("%Hh", time.localtime(now)).lstrip("0") or "0h"
+    forecast = [(hour_now, cache["temp"], cache["icon"])]
+    for step in (3, 6):
         target = now + step * 3600
         best = min(cache.get("hours", []), key=lambda h: abs(h["at"] - target), default=None)
         if best and abs(best["at"] - target) <= 3600:

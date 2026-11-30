@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""Touch Bar : repère de nouvelle sélection de texte (sélection primaire) sous KWin.
+
+Client Wayland minimal, sans dépendance : il s'abonne à ext_data_control_v1 (KWin 6 ; wl-paste 2.2
+ne connaît que l'ancien wlr-data-control) et touche $XDG_RUNTIME_DIR/t1bridge-selection à chaque
+nouvelle sélection primaire. Le contenu n'est jamais lu : chaque offre reçue est aussitôt détruite.
+Le renderer t1-touchbar surveille ce repère et ouvre sa page Historique.
+"""
+import os
+import socket
+import struct
+import sys
+import time
+
+RUNTIME = os.environ["XDG_RUNTIME_DIR"]
+MARKER = os.path.join(RUNTIME, "t1bridge-selection")
+MIN_INTERVAL = 0.3  # une sélection à la souris en produit des dizaines
+
+DISPLAY, REGISTRY, SYNC = 1, 2, 3
+SEAT, MANAGER, DEVICE = 4, 5, 6
+
+
+class Wayland:
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(os.path.join(RUNTIME, os.environ.get("WAYLAND_DISPLAY", "wayland-0")))
+        self.buffer = b""
+
+    def send(self, obj, opcode, payload=b""):
+        self.sock.sendall(struct.pack("<IHH", obj, opcode, 8 + len(payload)) + payload)
+
+    def events(self):
+        while True:
+            while len(self.buffer) >= 8:
+                obj, opcode, size = struct.unpack("<IHH", self.buffer[:8])
+                if len(self.buffer) < size:
+                    break
+                body, self.buffer = self.buffer[8:size], self.buffer[size:]
+                yield obj, opcode, body
+            data = self.sock.recv(65536)
+            if not data:
+                raise ConnectionError("compositeur fermé")
+            self.buffer += data
+
+
+def string(text):
+    raw = text.encode() + b"\0"
+    return struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+
+def read_string(body, offset):
+    length = struct.unpack_from("<I", body, offset)[0]
+    text = body[offset + 4:offset + 4 + length - 1].decode()
+    return text, offset + 4 + length + (-length % 4)
+
+
+def touch():
+    with open(MARKER, "a"):
+        os.utime(MARKER)
+
+
+def main():
+    way = Wayland()
+    way.send(DISPLAY, 1, struct.pack("<I", REGISTRY))  # wl_display.get_registry
+    way.send(DISPLAY, 0, struct.pack("<I", SYNC))      # wl_display.sync : fin de la liste des globaux
+    globals_ = {}
+    events = way.events()
+    for obj, opcode, body in events:
+        if obj == REGISTRY and opcode == 0:            # wl_registry.global
+            name = struct.unpack_from("<I", body)[0]
+            interface, offset = read_string(body, 4)
+            version = struct.unpack_from("<I", body, offset)[0]
+            globals_.setdefault(interface, (name, version))
+        elif obj == DISPLAY and opcode == 0:           # wl_display.error
+            sys.exit(f"erreur Wayland : {body!r}")
+        elif obj == SYNC:
+            break
+    if "ext_data_control_manager_v1" not in globals_ or "wl_seat" not in globals_:
+        sys.exit("ext_data_control_manager_v1 absent : compositeur non pris en charge")
+    for interface, new_id, version in (("wl_seat", SEAT, 1), ("ext_data_control_manager_v1", MANAGER, 1)):
+        name = globals_[interface][0]
+        way.send(REGISTRY, 0, struct.pack("<I", name) + string(interface) + struct.pack("<II", version, new_id))
+    way.send(MANAGER, 1, struct.pack("<II", DEVICE, SEAT))  # get_data_device(id, seat)
+
+    first = True       # la première annonce décrit la sélection déjà présente : pas un geste
+    last = 0.0
+    for obj, opcode, body in events:
+        if obj == DISPLAY and opcode == 0:
+            sys.exit(f"erreur Wayland : {body!r}")
+        if obj != DEVICE:
+            continue                                   # offres (types MIME), suppressions d'id…
+        if opcode == 0:                                # data_offer(new_id) : on n'en lira rien
+            offer = struct.unpack_from("<I", body)[0]
+            way.send(offer, 1)                         # ext_data_control_offer_v1.destroy
+        elif opcode == 2:                              # finished : l'appareil n'est plus valable
+            sys.exit("data-control terminé par le compositeur")
+        elif opcode == 3:                              # primary_selection(offre ou 0)
+            offer = struct.unpack_from("<I", body)[0]
+            if first:
+                first = False
+                continue
+            now = time.monotonic()
+            if offer and now - last >= MIN_INTERVAL:
+                last = now
+                touch()
+
+
+if __name__ == "__main__":
+    main()

@@ -124,6 +124,26 @@ toggle_gsetting() {  # toggle_gsetting <schéma> <clé>
   else gsettings set "$1" "$2" true; fi
 }
 
+THEME_AUTO=${XDG_CONFIG_HOME:-$HOME/.config}/t1bridge/theme-auto
+theme_auto_tick() {  # thème auto : sombre de l'heure de début à l'heure de fin de la veilleuse (réglages GNOME,
+  # 20 h → 6 h par défaut), clair le reste du temps ; lancé par set-theme auto et par t1-theme-auto.timer
+  [ -e "$THEME_AUTO" ] || return 0
+  local from to want
+  from=$(gsettings get org.gnome.settings-daemon.plugins.color night-light-schedule-from 2>/dev/null)
+  to=$(gsettings get org.gnome.settings-daemon.plugins.color night-light-schedule-to 2>/dev/null)
+  want=$(awk -v h="$(date +%H)" -v m="$(date +%M)" -v f="${from:-20.0}" -v t="${to:-6.0}" \
+    'BEGIN{n=h+m/60; d=(f>t)?(n>=f||n<t):(n>=f&&n<t); print d?"prefer-dark":"default"}')
+  [ "$(gsettings get org.gnome.desktop.interface color-scheme)" = "'$want'" ] || gsettings set org.gnome.desktop.interface color-scheme "$want"
+}
+
+set_theme() {  # set_theme light|auto|dark
+  case $1 in
+    auto)  mkdir -p "${THEME_AUTO%/*}"; : >"$THEME_AUTO"; theme_auto_tick ;;
+    dark)  rm -f "$THEME_AUTO"; gsettings set org.gnome.desktop.interface color-scheme prefer-dark ;;
+    light) rm -f "$THEME_AUTO"; gsettings set org.gnome.desktop.interface color-scheme default ;;
+  esac
+}
+
 cycle_output() {  # sortie suivante parmi les sorties matérielles (EasyEffects exclu)
   local ids=() current="" line
   while IFS= read -r line; do
@@ -163,6 +183,9 @@ case "${2:-}" in
     refresh_soon ;;
   toggle-auto-brightness) toggle_gsetting org.gnome.settings-daemon.plugins.power ambient-enabled; refresh_soon ;;
   toggle-night-light)     toggle_gsetting org.gnome.settings-daemon.plugins.color night-light-enabled; refresh_soon ;;
+  set-theme)          # page Éclairage : Clair | Auto | Sombre (GNOME color-scheme)
+    case ${3:-} in light|auto|dark) set_theme "$3" ;; *) exit 2 ;; esac ;;
+  theme-auto-tick)    theme_auto_tick ;;
   set-power-profile)   # page Énergie : power-profiles-daemon (amdgpu-power-sync suit pour la Radeon)
     case ${3:-} in power-saver|balanced|performance) ;; *) exit 2 ;; esac
     busctl set-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles \
@@ -178,5 +201,9 @@ case "${2:-}" in
     # unité (sinon elle vivrait dans le cgroup du service Touch Bar et mourrait avec lui).
     # ExitType=cgroup : l'unité reste active tant que l'appli tourne, gtk-launch rendant la main aussitôt.
     systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch "$app" </dev/null >/dev/null 2>&1 ;;
+  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique Copyous, 4 lignes
+  clip-copy)    # N = rang dans l'historique (0 = le plus récent), écrit par l'extension t1-osd
+    [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
+    exec "$HOME/.local/bin/t1-clipboard" copy "$3" ;;
   *) exit 2 ;;
 esac

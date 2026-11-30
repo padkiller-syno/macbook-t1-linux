@@ -1,0 +1,17 @@
+# Touch Bar : repère de nouvelle sélection de texte (sélection primaire) pour la page Historique.
+# t1-selection-watch (client Wayland Python, ext_data_control_v1 de KWin ; wl-paste 2.2 ne connaît que
+# l'ancien wlr-data-control) touche $XDG_RUNTIME_DIR/t1bridge-selection à chaque nouvelle sélection ;
+# le renderer t1-touchbar le surveille. Le contenu de la sélection n'est jamais lu.
+# Installation : ~/.config/systemd/user/, puis systemctl --user enable --now t1-selection-watch
+[Unit]
+Description=Touch Bar : suivi de la sélection de texte (page Historique)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/t1-selection-watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

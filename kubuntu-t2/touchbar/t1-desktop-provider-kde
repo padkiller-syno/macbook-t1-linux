@@ -213,5 +213,9 @@ case "${2:-}" in
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     read -r app <"${XDG_CACHE_HOME:-$HOME/.cache}/t1bridge/apps/$3.id" 2>/dev/null || exit 1
     systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch "$app" </dev/null >/dev/null 2>&1 ;;
+  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique Klipper, 4 lignes
+  clip-copy)    # N = rang dans l'historique (0 = le plus récent)
+    [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
+    exec "$HOME/.local/bin/t1-clipboard" copy "$3" ;;
   *) exit 2 ;;
 esac

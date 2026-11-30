@@ -217,6 +217,49 @@ def mpris_art():
     return art_file(mpris(PLEXAMP, "Metadata"))
 
 
+def youtube_id(url):
+    """Identifiant d'une vidéo YouTube (watch?v=, youtu.be/, /shorts/), ou None."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return None
+    host = parts.hostname or ""
+    if host == "youtu.be":
+        video = parts.path.strip("/")
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        if parts.path.startswith("/shorts/"):
+            video = parts.path[len("/shorts/"):].strip("/")
+        else:
+            video = urllib.parse.parse_qs(parts.query).get("v", [""])[0]
+    else:
+        return None
+    return video if video and len(video) <= 16 and all(c.isalnum() or c in "-_" for c in video) else None
+
+
+def youtube_cover(video):
+    """Miniature publique de la vidéo (i.ytimg.com, 320×180), téléchargée une fois ; un échec n'est
+    retenté qu'après une minute (le relevé passe toutes les 3 s)."""
+    key = "yt:" + video
+    path = cover_path(key)
+    if os.path.exists(path):
+        return path
+    cache = load_cache()
+    failed = cache.setdefault("ytfail", {})
+    if time.time() - failed.get(video, 0) < 60:
+        return None
+    try:
+        image = http(f"https://i.ytimg.com/vi/{video}/mqdefault.jpg", timeout=1.2)
+        path = write_cover(key, image_bytes=image, wide=True)
+    except Exception:
+        path = None
+    if path is None:
+        failed[video] = time.time()
+        if len(failed) > 50:
+            failed.pop(next(iter(failed)))
+        save_cache(cache)
+    return path
+
+
 def other_player():
     """Autre lecteur MPRIS (navigateur : YouTube…) : le premier qui joue, sinon le premier en pause.
     Renvoie (statut, métadonnées, position en µs), ou None."""
@@ -253,14 +296,18 @@ def other_state(player):
              f"time {int(position) // 1000 if length else 0}",
              f"duration {length}"]
     art = art_file(metadata)
+    cover = None
     if art:
         stat = os.stat(art)   # Firefox réécrit le même fichier d'une vidéo à l'autre
         cover = write_cover(f"art:{art}:{stat.st_mtime_ns}:{stat.st_size}", file_path=art, wide=True)
-        if cover:
-            lines.append(f"cover {cover}")
-            accent = accent_of(cover)
-            if accent:
-                lines.append(f"accent {accent}")
+    elif youtube_id(field("xesam:url")):
+        # Firefox ESR (paquet Debian) ne publie pas d'image : miniature YouTube d'après l'adresse
+        cover = youtube_cover(youtube_id(field("xesam:url")))
+    if cover:
+        lines.append(f"cover {cover}")
+        accent = accent_of(cover)
+        if accent:
+            lines.append(f"accent {accent}")
     lines.append("server 0")
     return lines
 

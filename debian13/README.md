@@ -120,6 +120,14 @@ déclic.
 Pour un micro de casque : casque **USB** ou adaptateur **USB-C → jack avec
 micro** (carte son USB, sans pilote), ou casque **Bluetooth** (profil HFP).
 
+### DSP « macOS » des 4 haut-parleurs (recommandé)
+
+`son/dsp-macos/installer-dsp-macos.sh` : profil 4.0 (tweeters FL/FR, boomers RL/RR) et
+traitement du profil macOS `15_1` de t2-dsp, chargé par WirePlumber, sortie brute masquée.
+Remplace le préréglage HP d'EasyEffects (garder EasyEffects pour le micro seulement).
+Inclut le correctif « pas de son sous Wine/WoW » (`min-quantum = 1024`). Détails :
+[`son/dsp-macos/`](son/dsp-macos/README.md).
+
 ### EasyEffects : haut-parleurs, micro débruité, volume
 
 `son/easyeffects/installer-easyeffects.sh` (en utilisateur, après

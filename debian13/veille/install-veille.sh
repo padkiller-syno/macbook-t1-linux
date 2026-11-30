@@ -1,12 +1,13 @@
 #!/bin/bash
-# Active la veille S3 au quotidien sur le MacBookPro13,3 (nécessite le module amdgpu patché, voir README).
+# Active la veille S3 au quotidien sur le MacBookPro13,3 (nécessite une Radeon réinitialisée au chargement :
+# module amdgpu patché ou noyau ≥ 7.4, voir README et radeon-vram-ok.sh).
 #   sudo bash install-veille.sh            installer
 #   sudo bash install-veille.sh annuler    tout remettre comme avant (veille interdite, capot = verrouillage)
 #
 # - veille S3 (« deep ») autorisée, hibernation toujours interdite (jamais testée) ;
 # - aucun périphérique PCI en D3cold (règle udev) : sans ça la machine gèle en s'endormant ;
 # - Wi-Fi (brcmfmac) déchargé avant la veille, rechargé au réveil : sinon plus de 5 GHz au réveil ;
-# - garde-fou : si le module amdgpu patché n'est pas chargé (autre noyau…), la veille est bloquée ;
+# - garde-fou : si la VRAM de la Radeon est restée à l'adresse 0 (pas de reset au chargement), la veille est bloquée ;
 # - capot fermé : veille sur batterie, verrouillage sur secteur, rien avec un écran externe.
 # - Thunderbolt éteint avant la veille et rallumé au réveil (méthodes ACPI d'Apple SXFP/TRPE, comme macOS) ;
 # - Touch Bar et Touch ID au réveil : ACPI ASOC.SOCW, comme macOS ;
@@ -38,8 +39,8 @@ if [ "${1:-}" = annuler ]; then
   exit 0
 fi
 
-[ -e /sys/module/amdgpu/parameters/t1_smc_restart ] || {
-  echo "Le module amdgpu patché n'est pas chargé : la Radeon ne survivrait pas à la veille. Abandon."; exit 1; }
+sh "$ICI/radeon-vram-ok.sh" || {
+  echo "Radeon non réinitialisée au chargement : elle ne survivrait pas à la veille. Abandon."; exit 1; }
 
 mkdir -p "$SAVE"
 [ -f "$SAVE/pas-de-veille.conf" ] || cp -p "$SLEEP_BAN" "$SAVE/"
@@ -65,6 +66,7 @@ for f in /sys/bus/pci/devices/*/d3cold_allowed; do echo 0 > "$f" 2>/dev/null || 
 
 install -D -m 755 "$ICI/t1-hid-feature.py" /usr/local/lib/veille-macbook/t1-hid-feature.py
 install -D -m 755 "$ICI/son-recharger.sh" /usr/local/lib/veille-macbook/son-recharger.sh
+install -D -m 755 "$ICI/radeon-vram-ok.sh" /usr/local/lib/veille-macbook/radeon-vram-ok
 install -D -m 644 "$ICI/hda-macbook13-3.patch" "$SON_PATCH"
 cat > "$SON_OPT" <<'EOF'
 # MacBookPro13,3 : rétablir l'identifiant Apple et les broches du CS8409 à chaque détection du codec
@@ -118,11 +120,13 @@ chmod 755 "$HOOK"
 
 cat > "$GARDE" <<'EOF'
 [Unit]
-Description=Bloque la veille si le module amdgpu patché (MacBookPro13,3) n'est pas chargé
-ConditionPathExists=!/sys/module/amdgpu/parameters/t1_smc_restart
+Description=Bloque la veille si la Radeon (MacBookPro13,3) n'a pas été réinitialisée au chargement
+After=systemd-journald.service systemd-modules-load.service
 
 [Service]
-ExecStart=/usr/bin/systemd-inhibit --what=sleep --who=veille-garde --mode=block --why="amdgpu non patché : la Radeon ne survivrait pas à la veille" /bin/sleep infinity
+# Le service ne démarre (et ne bloque la veille) que si la VRAM est restée à l'adresse 0.
+ExecCondition=/bin/sh -c '! /usr/local/lib/veille-macbook/radeon-vram-ok --attendre'
+ExecStart=/usr/bin/systemd-inhibit --what=sleep --who=veille-garde --mode=block --why="Radeon non réinitialisée : elle ne survivrait pas à la veille" /bin/sleep infinity
 
 [Install]
 WantedBy=multi-user.target

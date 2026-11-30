@@ -167,7 +167,7 @@ set_theme() {  # set_theme light|auto|dark
 }
 
 # Trace des actions (pas de `status`) : $XDG_RUNTIME_DIR/t1-desktop-provider.log
-[ "${2:-}" != status ] && trap 'echo "$(date +%T) ${*} rc=$?" >>"${XDG_RUNTIME_DIR:-/tmp}/t1-desktop-provider.log"' EXIT
+case "${2:-}" in status|plex-state) ;; *) trap 'echo "$(date +%T) ${*} rc=$?" >>"${XDG_RUNTIME_DIR:-/tmp}/t1-desktop-provider.log"' EXIT ;; esac
 [ "${1:-}" = v1 ] || exit 2
 case "${2:-}" in
   status) status ;;
@@ -217,5 +217,10 @@ case "${2:-}" in
   clip-copy)    # N = rang dans l'historique (0 = le plus récent)
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     exec "$HOME/.local/bin/t1-clipboard" copy "$3" ;;
+  plex-state) exec "$HOME/.local/bin/t1-plexamp" state ;;   # page Plexamp, toutes les secondes
+  plex-cmd)     # commande Plexamp, détachée par t1-plexamp (le réseau ne bloque pas la Touch Bar)
+    case ${3:-} in playpause|next|prev|shuffle|repeat|love|radio) exec "$HOME/.local/bin/t1-plexamp" cmd "$3" ;;
+      seek-permille|jump) [[ ${4:-} =~ ^[0-9]+$ ]] || exit 2; exec "$HOME/.local/bin/t1-plexamp" cmd "$3" "$4" ;;
+      *) exit 2 ;; esac ;;
   *) exit 2 ;;
 esac

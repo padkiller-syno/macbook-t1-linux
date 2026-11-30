@@ -19,3 +19,11 @@ Installation (utilisateur) :
 Pièges : ne pas mettre `node.dont-reconnect` sur le flux de sortie (la carte n'existe pas encore au démarrage, le
 module se décharge sans trace) ; avec `process-all-outputs` à true, EasyEffects capte les applications et contourne la chaîne.
 Le casque branché sur la prise jack passe par la même sortie, donc par la chaîne.
+
+## Profil macOS 15,1 en 4 voies (30/11)
+
+`61-mbp2016-dsp-macos.conf` reprend le profil t2-dsp 15_1 du MacBook Pro T2 : graves vers les boomers, aigus vers les tweeters.
+- Carte en profil `output:analog-surround-40+input:analog-stereo` : FL/FR = tweeters, RL/RR = boomers.
+- Convolueurs XTC copiés dans `~/.local/share/t2-dsp/15_1/`.
+- Pas de `node.dont-fallback` : si la cible manque au démarrage, le module se décharge sans erreur.
+- La chaîne stéréo `60-…` est à désactiver dans ce mode, sinon elle envoie tout le spectre aux seuls tweeters.

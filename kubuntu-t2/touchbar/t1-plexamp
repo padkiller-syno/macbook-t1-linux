@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Plexamp sur la Touch Bar : état du lecteur et commandes, pour le fournisseur KDE (plex-state / plex-cmd).
+"""Plexamp sur la Touch Bar : état du lecteur et commandes, pour les fournisseurs KDE et GNOME (plex-state / plex-cmd).
 
   t1-plexamp state            état en lignes « clé valeur » (≤ 4 Ko), lu par t1-touchbar toutes les secondes
   t1-plexamp cmd <op> [arg]   commande, détachée aussitôt (le fournisseur n'attend pas le réseau)

@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Observateur des notifications du bureau pour la Touch Bar (bandeau de l'accueil).
+
+Se met en « moniteur » du bus de session (BecomeMonitor : lecture seule, rien n'est dérouté) et note la
+dernière notification dans `$XDG_RUNTIME_DIR/t1-notification` (tmpfs, mode 600) :
+    <n° en ms> TAB <appli> TAB <titre> TAB <texte> TAB <id .desktop> LF
+Deux chemins : org.freedesktop.Notifications.Notify (la plupart des applis) et org.gtk.Notifications.
+AddNotification (applis GTK/portail). Les bannières de la Touch Bar elle-même ne sont pas relayées.
+Le renderer lit le fichier ; l'appui sur le bandeau lance `t1-desktop-provider v1 open-notification`.
+"""
+import os
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
+OUT = os.path.join(RUNTIME, 't1-notification')
+IGNORED_APPS = {'Touch Bar'}
+RULES = [
+    "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+    "type='method_call',interface='org.gtk.Notifications',member='AddNotification'",
+]
+lock = threading.Lock()
+last = [0]
+
+
+def clean(text, limit=200):
+    return ' '.join(str(text).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').split())[:limit]
+
+
+def publish(app, title, body, entry):
+    if app in IGNORED_APPS or not (title or body):
+        return
+    with lock:
+        stamp = max(int(time.time() * 1000), last[0] + 1)
+        last[0] = stamp
+        line = '%d\t%s\t%s\t%s\t%s\n' % (stamp, clean(app, 60), clean(title, 120), clean(body), clean(entry, 120))
+        tmp = OUT + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(line)
+        os.replace(tmp, OUT)
+
+
+def on_message(_connection, message, incoming, _data=None):
+    try:
+        member = message.get_member()
+        body = message.get_body()
+        if member == 'Notify' and body is not None:
+            app, _replaces, _icon, summary, text, _actions, hints, _timeout = body.unpack()
+            entry = hints.get('desktop-entry', '') if isinstance(hints, dict) else ''
+            publish(app, summary, text, entry)
+        elif member == 'AddNotification' and body is not None:
+            app_id, _id, details = body.unpack()
+            publish(app_id, details.get('title', ''), details.get('body', ''), app_id)
+    except Exception as error:  # un message inattendu ne doit pas arrêter l'observateur
+        print('t1-notify-watch :', error, flush=True)
+    return message
+
+
+def main():
+    address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+    connection = Gio.DBusConnection.new_for_address_sync(
+        address,
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+        None, None)
+    connection.add_filter(on_message)
+    connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.Monitoring',
+                         'BecomeMonitor', GLib.Variant('(asu)', (RULES, 0)), None,
+                         Gio.DBusCallFlags.NONE, -1, None)
+    connection.connect('closed', lambda *_: os._exit(1))  # systemd nous relance
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,3818 @@
+From 160205da3c329028c80b09e45949d3a42eb927bc Mon Sep 17 00:00:00 2001
+From: Benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 10:00:18 +0100
+Subject: [PATCH 01/13] =?UTF-8?q?touchbar:=20la=20batterie=20d=C3=A9pli?=
+ =?UTF-8?q?=C3=A9e=20de=20la=20page=20Syst=C3=A8me=20ne=20se=20replie=20pl?=
+ =?UTF-8?q?us=20seule?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Repliée après 4 s sans contact, elle faisait disparaître les profils et
+« 100 % » avant qu'on les touche. Le volume de l'accueil garde son délai.
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 29 ++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index d0902a6..e522873 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -1618,9 +1618,12 @@ impl RendererSession {
+     }
+ 
+     /// Eases the main-page volume toward its target (layout changes wait for the
+-    /// finger to lift), and folds it back once left untouched.
++    /// finger to lift), and folds it back once left untouched. The battery of
++    /// the system page stays unfolded: its profiles and « 100 % » are settings,
++    /// read before being touched (folded after 4 s, they vanished under the
++    /// finger, 01/12/2026); leaving the page or touching the battery folds it.
+     fn advance_audio(&mut self, now: Duration) {
+-        if self.audio_target == AUDIO_OPEN {
++        if self.audio_target == AUDIO_OPEN && self.stock.page() != Page::System {
+             if !self.input.is_idle() {
+                 self.audio_touched_at = now;
+             } else if now.saturating_sub(self.audio_touched_at) >= AUDIO_OPEN_TIMEOUT {
+@@ -2848,6 +2851,28 @@ mod tests {
+         DisplayDimensions::new(130, 20).expect("valid synthetic dimensions")
+     }
+ 
++    #[test]
++    fn the_unfolded_battery_of_the_system_page_never_folds_on_its_own() {
++        let mut session = session();
++        session.set_page(Page::System);
++        session.animate_audio(AUDIO_OPEN);
++        session.advance_audio(Duration::from_secs(1));
++        assert_eq!(session.stock.audio_open(), AUDIO_OPEN);
++        session.advance_audio(Duration::from_secs(30));
++        assert_eq!(session.stock.audio_open(), AUDIO_OPEN);
++
++        // the main-page volume still folds back after AUDIO_OPEN_TIMEOUT
++        session.set_page(Page::Main);
++        session.now = Duration::from_secs(40);
++        session.animate_audio(AUDIO_OPEN);
++        session.advance_audio(Duration::from_secs(41));
++        assert_eq!(session.stock.audio_open(), AUDIO_OPEN);
++        session.now = Duration::from_secs(46);
++        session.advance_audio(Duration::from_secs(46));
++        session.advance_audio(Duration::from_secs(47));
++        assert_eq!(session.stock.audio_open(), 0);
++    }
++
+     fn session() -> RendererSession {
+         RendererSession::new(
+             dimensions(),
+-- 
+2.47.3
+
+From 3ead57784f619fdfa049fd5e7075951b6fbe54a6 Mon Sep 17 00:00:00 2001
+From: Benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 10:36:02 +0100
+Subject: [PATCH 02/13] =?UTF-8?q?touchbar:=20un=20flux=20d'enregistrement?=
+ =?UTF-8?q?=20sans=20application=20(entr=C3=A9e=20d'un=20DSP)=20n'est=20pa?=
+ =?UTF-8?q?s=20un=20appel?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/native_status.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/crates/t1-touchbar/src/native_status.rs b/crates/t1-touchbar/src/native_status.rs
+index 7cd2016..c2f27e4 100644
+--- a/crates/t1-touchbar/src/native_status.rs
++++ b/crates/t1-touchbar/src/native_status.rs
+@@ -832,6 +832,11 @@ fn call_app(output: &protocol::SourceOutputInfo) -> Option<CallApp> {
+     let binary = prop_text(&output.props, Prop::ApplicationProcessBinary).to_lowercase();
+     let media = prop_text(&output.props, Prop::MediaName);
+     let everything = format!("{name} {id} {binary}");
++    // No application at all: the input of a DSP (filter-chain loaded by WirePlumber, e.g.
++    // effect_input.t2-151-mic), always present, never a call (seen as a call, 01/12/2026).
++    if everything.trim().is_empty() {
++        return None;
++    }
+     if NOT_CALLS.iter().any(|skip| everything.contains(skip)) {
+         return None;
+     }
+-- 
+2.47.3
+
+From 2cdd686f6b88f4f776919fef69f4fbd9c351d926 Mon Sep 17 00:00:00 2001
+From: Benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 11:32:25 +0100
+Subject: [PATCH 03/13] =?UTF-8?q?Touch=20Bar=20:=20historique=20du=20press?=
+ =?UTF-8?q?e-papiers=20sur=2020=20entr=C3=A9es,=20un=20gliss=C3=A9=20chang?=
+ =?UTF-8?q?e=20de=20page?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Un glissé horizontal sur la page Historique montre les quatre entrées plus
+anciennes (vers la gauche) ou plus récentes (vers la droite) ; des tirets
+en bas indiquent la page affichée. La page s'ouvre toujours sur les plus
+récentes.
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 86 +++++++++++++++++++++-
+ crates/t1-touchbar/src/desktop_provider.rs |  6 +-
+ crates/t1-touchbar/src/stock_slice.rs      | 73 +++++++++++++++++-
+ crates/t1-touchbar/src/system_info.rs      |  2 +
+ 4 files changed, 160 insertions(+), 7 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index e522873..f376b00 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -28,6 +28,7 @@ use crate::overlay_state::{OverlayState, OverlayWatcher};
+ use crate::player::PlayerOp;
+ use crate::stock_art::AppIcon;
+ use crate::stock_slice::{
++    CLIPBOARD_SLOTS,
+     AUDIO_OPEN,
+     AudioOutput, FunctionKey, Page, StepDirection, StockAction, StockBar, StockCapabilities,
+     StockLevels,
+@@ -92,6 +93,8 @@ const AUDIO_ANIMATION: Duration = Duration::from_millis(180);
+ /// The unfolded volume folds back once left untouched this long.
+ const AUDIO_OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+ const CLIPBOARD_COPY_QUIET: Duration = Duration::from_secs(2);
++/// Sweep (display pixels) across the clipboard page that turns one page of entries.
++const CLIPBOARD_SWIPE: f64 = 260.0;
+ /// System readings: every second on the system page, every two on the main page.
+ const SYSTEM_PAGE_INTERVAL: Duration = Duration::from_secs(1);
+ const SYSTEM_METER_INTERVAL: Duration = Duration::from_secs(2);
+@@ -1036,14 +1039,31 @@ impl RendererSession {
+                 dispatch_desktop(provider, DesktopAction::SetPowerProfile(profile));
+                 Ok(())
+             }
+-            StockAction::CopyClipboard(index) => {
+-                if usize::from(index) < self.system.clipboard.len() {
++            StockAction::CopyClipboard(slot) => {
++                let index = self.system.clipboard_offset + usize::from(slot);
++                if let (true, Ok(index)) = (index < self.system.clipboard.len(), u8::try_from(index)) {
+                     dispatch_desktop(provider, DesktopAction::CopyClipboard(index));
+                     self.clipboard_copied_at = Some(self.now);
+                     self.set_page(Page::Main);
+                 }
+                 Ok(())
+             }
++            StockAction::ClipboardPage(step) => {
++                let length = self.system.clipboard.len();
++                let last = length.saturating_sub(1) / CLIPBOARD_SLOTS * CLIPBOARD_SLOTS;
++                let offset = self.system.clipboard_offset;
++                let next = if step > 0 {
++                    (offset + CLIPBOARD_SLOTS).min(last)
++                } else {
++                    offset.saturating_sub(CLIPBOARD_SLOTS)
++                };
++                if next != offset {
++                    self.system.clipboard_offset = next;
++                    self.dirty = true;
++                }
++                self.page_touched_at = self.now;
++                Ok(())
++            }
+             StockAction::SetTheme(theme) => {
+                 self.levels.theme = Some(theme);
+                 self.hold_local_levels();
+@@ -1707,6 +1727,8 @@ impl RendererSession {
+         // any page change folds the main-page volume at once
+         self.audio_target = 0;
+         let stock = self.stock.with_page(page).with_audio_open(0);
++        // the clipboard page always opens on the newest entries
++        self.system.clipboard_offset = 0;
+         if stock != self.stock {
+             self.stock = stock;
+             self.input.set_stock(stock);
+@@ -1816,6 +1838,8 @@ impl RendererSession {
+         if self.stock.page() == Page::Clipboard {
+             let history = crate::desktop_provider::clipboard_history();
+             if history != self.system.clipboard {
++                // a new copy moves every entry: back to the newest ones
++                self.system.clipboard_offset = 0;
+                 self.system.clipboard = history;
+                 self.dirty = true;
+             }
+@@ -2367,6 +2391,8 @@ struct InputInterpreter {
+     suppress_tap: Option<StockAction>,
+     /// Waveform position under a dragging finger, sent as one seek on release.
+     scrub: Option<u16>,
++    /// Where the finger sweeping the clipboard page last turned a page.
++    clip_swipe_x: Option<f64>,
+     /// When the finger held on the Plexamp reading becomes a long press.
+     long_press_at: Option<Duration>,
+     /// Last tap action and when it (or a bounce of it) was seen, for [`TAP_BOUNCE`].
+@@ -2400,6 +2426,7 @@ impl InputInterpreter {
+             repeat: None,
+             suppress_tap: None,
+             scrub: None,
++            clip_swipe_x: None,
+             long_press_at: None,
+             last_tap: None,
+             calendar_tap: None,
+@@ -2532,6 +2559,27 @@ impl InputInterpreter {
+                 eprintln!("t1-touch: rejet : tape sous l'invite Touch ID ({overlay_state:?}) x={:.0}", contact.x());
+                 continue;
+             }
++            if self.stock.page() == Page::Clipboard && !self.fn_pressed {
++                match gesture {
++                    crate::gesture::Gesture::DragStart(contact) => {
++                        self.clip_swipe_x = Some(contact.x());
++                        continue;
++                    }
++                    crate::gesture::Gesture::Drag { to, .. } => {
++                        if let Some(anchor) = self.clip_swipe_x {
++                            let moved = to.x() - anchor;
++                            if moved.abs() >= CLIPBOARD_SWIPE {
++                                // finger to the left = the list moves on to older entries
++                                actions.push(StockAction::ClipboardPage(if moved < 0.0 { 1 } else { -1 }));
++                                self.clip_swipe_x = Some(to.x());
++                            }
++                        }
++                        continue;
++                    }
++                    crate::gesture::Gesture::Release(_) => self.clip_swipe_x = None,
++                    _ => {}
++                }
++            }
+             let dragged = match gesture {
+                 crate::gesture::Gesture::DragStart(contact)
+                 | crate::gesture::Gesture::Drag { to: contact, .. } => Some(contact),
+@@ -2780,6 +2828,7 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::ToggleFullCharge
+         | StockAction::SetTheme(_)
+         | StockAction::CopyClipboard(_)
++        | StockAction::ClipboardPage(_)
+         | StockAction::ExpandAudio
+         | StockAction::TogglePower
+         | StockAction::Player(_)
+@@ -3664,6 +3713,39 @@ mod tests {
+         assert!(interpreter.scrub.is_none());
+     }
+ 
++    #[test]
++    fn a_sweep_on_the_clipboard_page_turns_pages_without_copying() {
++        let dimensions = DisplayDimensions::new(2_170, 60).expect("native dimensions");
++        let stock = StockBar::new(2_170, 60, StockCapabilities::default())
++            .unwrap()
++            .with_page(Page::Clipboard);
++        let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
++        let mut actions = Vec::new();
++        // to the left over two page widths: two pages older, no copy
++        for (time, x) in [(1, 1_600), (20_000_000, 1_400), (40_000_000, 1_250), (60_000_000, 950)] {
++            actions.extend(
++                interpreter
++                    .ingest(&input(time, false, vec![contact(1, x, 30)]), None)
++                    .expect("sweep")
++                    .actions,
++            );
++        }
++        actions.extend(interpreter.ingest(&input(80_000_000, false, Vec::new()), None).expect("release").actions);
++        assert_eq!(actions, [StockAction::ClipboardPage(1), StockAction::ClipboardPage(1)]);
++        assert!(interpreter.clip_swipe_x.is_none());
++        // back to the right: newer entries
++        let mut actions = Vec::new();
++        for (time, x) in [(100_000_000, 800), (120_000_000, 1_100)] {
++            actions.extend(
++                interpreter
++                    .ingest(&input(time, false, vec![contact(1, x, 30)]), None)
++                    .expect("sweep back")
++                    .actions,
++            );
++        }
++        assert_eq!(actions, [StockAction::ClipboardPage(-1)]);
++    }
++
+     #[test]
+     fn only_changed_pixels_are_sent_and_identical_frames_are_skipped() {
+         let dimensions = dimensions();
+diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
+index 7066899..5c2212f 100644
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -23,10 +23,10 @@ const STATUS_MAGIC: &str = "T1BRIDGE-DESKTOP";
+ const STATUS_VERSION: &str = "1";
+ const STATUS_OUTPUT_LIMIT: usize = 128;
+ /// `clip-list`: a few lines of clipboard history, already shortened by the provider.
+-const CLIPBOARD_OUTPUT_LIMIT: usize = 4_096;
++const CLIPBOARD_OUTPUT_LIMIT: usize = 16_384;
+ const CLIPBOARD_DEADLINE: Duration = Duration::from_millis(1_500);
+-/// Entries kept from `clip-list` (the clipboard page shows four).
+-pub const CLIPBOARD_ENTRIES: usize = 4;
++/// Entries kept from `clip-list` (the clipboard page shows four at a time).
++pub const CLIPBOARD_ENTRIES: usize = 20;
+ /// `plex-state`: Plexamp state lines (`t1-plexamp state`, at most 4 KiB).
+ const PLAYER_OUTPUT_LIMIT: usize = 4_096;
+ const PLAYER_DEADLINE: Duration = Duration::from_millis(2_500);
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 9fa6cb8..5399983 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -592,7 +592,11 @@ pub enum StockAction {
+     ToggleFullCharge,
+     SetTheme(ColorTheme),
+     /// Makes this clipboard history entry (0 = newest) the clipboard content again.
++    /// The index is the slot on the page; the renderer adds the page shown.
+     CopyClipboard(u8),
++    /// Finger swept across the clipboard page: +1 shows the four older
++    /// entries, -1 the four newer ones.
++    ClipboardPage(i8),
+     /// Unfolds the compact volume key of the main page (mute, slider, output).
+     ExpandAudio,
+     /// Unfolds (or folds back) the power profiles from the battery of the system page.
+@@ -766,7 +770,10 @@ const LOVED: Rgb = Rgb {
+     blue: 88,
+ };
+ 
+-/// Clipboard history: the four newest entries; a touch copies one back.
++/// Entries shown at once on the clipboard page.
++pub const CLIPBOARD_SLOTS: usize = 4;
++
++/// Clipboard history: four entries (a sweep shows the older ones); a touch copies one back.
+ const CLIPBOARD_PAGE: [Slot; 5] = [
+     slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+     slot(Item::ClipEntry(0), 278, 461, 1),
+@@ -1401,9 +1408,44 @@ impl StockBar {
+             }
+             start = end;
+         }
++        if self.page() == Page::Clipboard {
++            self.draw_clipboard_pages(frame, system);
++        }
+         Ok(())
+     }
+ 
++    /// One dash per page of four entries under the history, the page shown
++    /// lit; nothing while everything fits on one page.
++    fn draw_clipboard_pages(self, frame: &mut Xrgb8888Frame<'_>, system: &SystemInfo) {
++        let pages = system.clipboard.len().div_ceil(CLIPBOARD_SLOTS);
++        if pages < 2 {
++            return;
++        }
++        let items = self.page_items();
++        let entries: Vec<Rectangle> = items
++            .iter()
++            .filter(|item| matches!(item.item, Item::ClipEntry(_)))
++            .map(|item| item.bounds)
++            .collect();
++        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
++            return;
++        };
++        let shown = system.clipboard_offset / CLIPBOARD_SLOTS;
++        let dash = self.scaled_x(28);
++        let gap = self.scaled_x(10);
++        let height = self.scaled_y(3).max(2);
++        let count = u32::try_from(pages).unwrap_or(1);
++        let total = dash * count + gap * (count - 1);
++        let span_start = first.x;
++        let span = last.x + last.width - first.x;
++        let x0 = span_start + span.saturating_sub(total) / 2;
++        let y = (first.y + first.height).saturating_sub(self.scaled_y(6) + height);
++        for page in 0..count {
++            let alpha = if usize::try_from(page).is_ok_and(|page| page == shown) { 230 } else { 70 };
++            speck(frame, x0 + page * (dash + gap), y, (dash, height), LABEL, alpha);
++        }
++    }
++
+     /// Pressed (or playing) shading of a key.
+     fn draw_highlight(
+         self,
+@@ -1473,7 +1515,7 @@ impl StockBar {
+             Item::Apps => stock_art::draw_symbol(frame, bounds, Symbol::Apps, LABEL)?,
+             Item::ClipboardKey => stock_art::draw_symbol(frame, bounds, Symbol::Clipboard, LABEL)?,
+             Item::ClipEntry(index) => {
+-                let text = match system.clipboard.get(usize::from(index)) {
++                let text = match system.clipboard.get(system.clipboard_offset + usize::from(index)) {
+                     Some(entry) => entry.as_str(),
+                     None if index == 0 => "Historique vide",
+                     None => "",
+@@ -2991,6 +3033,33 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_clipboard_page_shows_the_entries_of_its_offset_and_page_dashes() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap().with_page(Page::Clipboard);
++        let mut system = SystemInfo::default();
++        system.clipboard = (0..9).map(|index| format!("entrée {index}")).collect();
++        let draw = |system: &SystemInfo| {
++            let mut pixels = vec![0_u8; (NATIVE_WIDTH * NATIVE_HEIGHT * 4) as usize];
++            let mut frame =
++                Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
++            bar.render_page(&mut frame, false, StockLevels::default(), None, &[], system).unwrap();
++            pixels
++        };
++        let newest = draw(&system);
++        system.clipboard_offset = 4;
++        let older = draw(&system);
++        system.clipboard_offset = 8;
++        let oldest = draw(&system);
++        assert_ne!(newest, older);
++        assert_ne!(older, oldest);
++        // the page dashes: four entries fit on one page, five do not
++        let mut four = SystemInfo::default();
++        four.clipboard = (0..4).map(|index| format!("entrée {index}")).collect();
++        let mut five = four.clone();
++        five.clipboard.push("entrée 4".to_owned());
++        assert_ne!(draw(&four), draw(&five));
++    }
++
+     #[test]
+     fn theme_keys_appear_only_with_a_readable_theme_and_pick_it() {
+         let centre = |bar: StockBar, kind: Item| {
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index 366d260..22568c6 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -46,6 +46,8 @@ pub struct SystemInfo {
+     pub now_playing: Option<String>,
+     /// Clipboard history, newest first (provider `clip-list`), filled by the renderer.
+     pub clipboard: Vec<String>,
++    /// First history entry shown on the clipboard page (a multiple of four).
++    pub clipboard_offset: usize,
+     /// Plexamp state (provider `plex-state`), filled by the renderer on the player pages.
+     pub player: crate::player::PlayerInfo,
+     /// Track position shown, interpolated by the renderer between two polls (ms).
+-- 
+2.47.3
+
+From f008e85b3b35c617c4f89d04513621c0725146df Mon Sep 17 00:00:00 2001
+From: Benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 11:38:01 +0100
+Subject: [PATCH 04/13] =?UTF-8?q?Touch=20Bar=20:=20l'historique=20du=20pre?=
+ =?UTF-8?q?sse-papiers=20d=C3=A9file=20sous=20le=20doigt?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La page Historique devient une bande continue qui suit le doigt, avec une
+barre de défilement en bas quand les 20 entrées dépassent la largeur. Une
+tape qui glisse de moins de 30 px copie toujours son entrée (avant, un
+glissé de 15 px annulait la copie).
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 152 +++++++++----
+ crates/t1-touchbar/src/stock_slice.rs      | 252 ++++++++++++++-------
+ crates/t1-touchbar/src/system_info.rs      |   2 -
+ 3 files changed, 272 insertions(+), 134 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index f376b00..67960c3 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -28,9 +28,8 @@ use crate::overlay_state::{OverlayState, OverlayWatcher};
+ use crate::player::PlayerOp;
+ use crate::stock_art::AppIcon;
+ use crate::stock_slice::{
+-    CLIPBOARD_SLOTS,
+     AUDIO_OPEN,
+-    AudioOutput, FunctionKey, Page, StepDirection, StockAction, StockBar, StockCapabilities,
++    AudioOutput, clipboard_max_scroll, FunctionKey, Page, StepDirection, StockAction, StockBar, StockCapabilities,
+     StockLevels,
+ };
+ use crate::system_info::{SystemInfo, SystemSampler};
+@@ -93,8 +92,8 @@ const AUDIO_ANIMATION: Duration = Duration::from_millis(180);
+ /// The unfolded volume folds back once left untouched this long.
+ const AUDIO_OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+ const CLIPBOARD_COPY_QUIET: Duration = Duration::from_secs(2);
+-/// Sweep (display pixels) across the clipboard page that turns one page of entries.
+-const CLIPBOARD_SWIPE: f64 = 260.0;
++/// Below this movement (display pixels) a touch on the clipboard strip is a tap.
++const CLIPBOARD_TAP_SLOP: f64 = 30.0;
+ /// System readings: every second on the system page, every two on the main page.
+ const SYSTEM_PAGE_INTERVAL: Duration = Duration::from_secs(1);
+ const SYSTEM_METER_INTERVAL: Duration = Duration::from_secs(2);
+@@ -1039,28 +1038,17 @@ impl RendererSession {
+                 dispatch_desktop(provider, DesktopAction::SetPowerProfile(profile));
+                 Ok(())
+             }
+-            StockAction::CopyClipboard(slot) => {
+-                let index = self.system.clipboard_offset + usize::from(slot);
+-                if let (true, Ok(index)) = (index < self.system.clipboard.len(), u8::try_from(index)) {
++            StockAction::CopyClipboard(index) => {
++                if usize::from(index) < self.system.clipboard.len() {
+                     dispatch_desktop(provider, DesktopAction::CopyClipboard(index));
+                     self.clipboard_copied_at = Some(self.now);
+                     self.set_page(Page::Main);
+                 }
+                 Ok(())
+             }
+-            StockAction::ClipboardPage(step) => {
+-                let length = self.system.clipboard.len();
+-                let last = length.saturating_sub(1) / CLIPBOARD_SLOTS * CLIPBOARD_SLOTS;
+-                let offset = self.system.clipboard_offset;
+-                let next = if step > 0 {
+-                    (offset + CLIPBOARD_SLOTS).min(last)
+-                } else {
+-                    offset.saturating_sub(CLIPBOARD_SLOTS)
+-                };
+-                if next != offset {
+-                    self.system.clipboard_offset = next;
+-                    self.dirty = true;
+-                }
++            StockAction::ClipboardScroll(scroll) => {
++                let scroll = scroll.min(clipboard_max_scroll(self.system.clipboard.len()));
++                self.set_clip_scroll(scroll);
+                 self.page_touched_at = self.now;
+                 Ok(())
+             }
+@@ -1728,7 +1716,7 @@ impl RendererSession {
+         self.audio_target = 0;
+         let stock = self.stock.with_page(page).with_audio_open(0);
+         // the clipboard page always opens on the newest entries
+-        self.system.clipboard_offset = 0;
++        let stock = stock.with_clip_scroll(0);
+         if stock != self.stock {
+             self.stock = stock;
+             self.input.set_stock(stock);
+@@ -1742,6 +1730,15 @@ impl RendererSession {
+         self.dirty = true;
+     }
+ 
++    fn set_clip_scroll(&mut self, scroll: u16) {
++        let stock = self.stock.with_clip_scroll(scroll);
++        if stock != self.stock {
++            self.stock = stock;
++            self.input.set_stock(stock);
++            self.dirty = true;
++        }
++    }
++
+     fn set_keyboard_level(&mut self, value: u8, provider: Option<&DesktopProvider>) {
+         if let Some(level @ 1..) = self.levels.keyboard_backlight {
+             self.keyboard_restore = level;
+@@ -1839,7 +1836,7 @@ impl RendererSession {
+             let history = crate::desktop_provider::clipboard_history();
+             if history != self.system.clipboard {
+                 // a new copy moves every entry: back to the newest ones
+-                self.system.clipboard_offset = 0;
++                self.set_clip_scroll(0);
+                 self.system.clipboard = history;
+                 self.dirty = true;
+             }
+@@ -2391,8 +2388,9 @@ struct InputInterpreter {
+     suppress_tap: Option<StockAction>,
+     /// Waveform position under a dragging finger, sent as one seek on release.
+     scrub: Option<u16>,
+-    /// Where the finger sweeping the clipboard page last turned a page.
+-    clip_swipe_x: Option<f64>,
++    /// Finger sweeping the clipboard strip: its press position and the scroll
++    /// then; the strip follows it once it has moved [`CLIPBOARD_TAP_SLOP`].
++    clip_swipe: Option<ClipSwipe>,
+     /// When the finger held on the Plexamp reading becomes a long press.
+     long_press_at: Option<Duration>,
+     /// Last tap action and when it (or a bounce of it) was seen, for [`TAP_BOUNCE`].
+@@ -2403,6 +2401,15 @@ struct InputInterpreter {
+     debug: bool,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct ClipSwipe {
++    from_x: f64,
++    scroll: u16,
++    /// Entry under the press, copied on release if the finger barely moved.
++    entry: Option<StockAction>,
++    scrolling: bool,
++}
++
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ struct RepeatState {
+     action: StockAction,
+@@ -2426,7 +2433,7 @@ impl InputInterpreter {
+             repeat: None,
+             suppress_tap: None,
+             scrub: None,
+-            clip_swipe_x: None,
++            clip_swipe: None,
+             long_press_at: None,
+             last_tap: None,
+             calendar_tap: None,
+@@ -2561,23 +2568,60 @@ impl InputInterpreter {
+             }
+             if self.stock.page() == Page::Clipboard && !self.fn_pressed {
+                 match gesture {
+-                    crate::gesture::Gesture::DragStart(contact) => {
+-                        self.clip_swipe_x = Some(contact.x());
+-                        continue;
++                    crate::gesture::Gesture::Press(contact) => {
++                        self.clip_swipe = Some(ClipSwipe {
++                            from_x: contact.x(),
++                            scroll: self.stock.clip_scroll(),
++                            entry: self
++                                .stock
++                                .action_at(contact, false)
++                                .filter(|action| matches!(action, StockAction::CopyClipboard(_))),
++                            scrolling: false,
++                        });
++                    }
++                    crate::gesture::Gesture::DragStart(_) | crate::gesture::Gesture::Move { .. } => {
++                        if self.clip_swipe.is_some() {
++                            continue;
++                        }
+                     }
+                     crate::gesture::Gesture::Drag { to, .. } => {
+-                        if let Some(anchor) = self.clip_swipe_x {
+-                            let moved = to.x() - anchor;
+-                            if moved.abs() >= CLIPBOARD_SWIPE {
+-                                // finger to the left = the list moves on to older entries
+-                                actions.push(StockAction::ClipboardPage(if moved < 0.0 { 1 } else { -1 }));
+-                                self.clip_swipe_x = Some(to.x());
++                        if let Some(swipe) = self.clip_swipe.as_mut() {
++                            let moved = swipe.from_x - to.x();
++                            if moved.abs() >= CLIPBOARD_TAP_SLOP {
++                                swipe.scrolling = true;
+                             }
++                            if swipe.scrolling {
++                                // no key lights up under a scrolling finger
++                                self.pressed = None;
++                                // finger to the left = the strip moves on to older entries
++                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
++                                let scroll = (f64::from(swipe.scroll) + moved).clamp(0.0, f64::from(u16::MAX)) as u16;
++                                actions.retain(|queued| !matches!(queued, StockAction::ClipboardScroll(_)));
++                                actions.push(StockAction::ClipboardScroll(scroll));
++                            }
++                            continue;
++                        }
++                    }
++                    crate::gesture::Gesture::Release(_) => {
++                        if let Some(swipe) = self.clip_swipe.take()
++                            && !swipe.scrolling
++                            && let Some(entry) = swipe.entry
++                        {
++                            // a short wobble is still a tap: the entry is copied
++                            if self.debug {
++                                eprintln!("t1-touch:   -> {entry:?} (tape avec léger glissé)");
++                            }
++                            actions.push(entry);
++                            self.clip_swipe = Some(ClipSwipe { scrolling: true, ..swipe });
++                        }
++                    }
++                    crate::gesture::Gesture::Tap(_) => {
++                        // handled at the release above (the tap would copy twice)
++                        if self.clip_swipe.take().is_some() {
++                            continue;
+                         }
+-                        continue;
+                     }
+-                    crate::gesture::Gesture::Release(_) => self.clip_swipe_x = None,
+-                    _ => {}
++                    crate::gesture::Gesture::Hold(_) => {}
+                 }
+             }
+             let dragged = match gesture {
+@@ -2828,7 +2872,7 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::ToggleFullCharge
+         | StockAction::SetTheme(_)
+         | StockAction::CopyClipboard(_)
+-        | StockAction::ClipboardPage(_)
++        | StockAction::ClipboardScroll(_)
+         | StockAction::ExpandAudio
+         | StockAction::TogglePower
+         | StockAction::Player(_)
+@@ -3714,15 +3758,15 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_sweep_on_the_clipboard_page_turns_pages_without_copying() {
++    fn the_clipboard_strip_follows_the_finger_and_a_wobbly_tap_still_copies() {
+         let dimensions = DisplayDimensions::new(2_170, 60).expect("native dimensions");
+         let stock = StockBar::new(2_170, 60, StockCapabilities::default())
+             .unwrap()
+-            .with_page(Page::Clipboard);
++            .with_page(Page::Clipboard)
++            .with_clip_scroll(100);
+         let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
+         let mut actions = Vec::new();
+-        // to the left over two page widths: two pages older, no copy
+-        for (time, x) in [(1, 1_600), (20_000_000, 1_400), (40_000_000, 1_250), (60_000_000, 950)] {
++        for (time, x) in [(1, 1_600), (20_000_000, 1_500), (40_000_000, 1_350)] {
+             actions.extend(
+                 interpreter
+                     .ingest(&input(time, false, vec![contact(1, x, 30)]), None)
+@@ -3730,20 +3774,30 @@ mod tests {
+                     .actions,
+             );
+         }
+-        actions.extend(interpreter.ingest(&input(80_000_000, false, Vec::new()), None).expect("release").actions);
+-        assert_eq!(actions, [StockAction::ClipboardPage(1), StockAction::ClipboardPage(1)]);
+-        assert!(interpreter.clip_swipe_x.is_none());
+-        // back to the right: newer entries
++        actions.extend(interpreter.ingest(&input(60_000_000, false, Vec::new()), None).expect("release").actions);
++        // the scroll follows the finger, 250 px to the left from 100; nothing is copied
++        assert_eq!(actions.last(), Some(&StockAction::ClipboardScroll(350)));
++        assert!(actions.iter().all(|action| matches!(action, StockAction::ClipboardScroll(_))));
++        assert!(interpreter.clip_swipe.is_none());
++        // a tap that slides 20 px (past the gesture threshold) still copies its entry
++        let stock = stock.with_clip_scroll(0);
++        let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
+         let mut actions = Vec::new();
+-        for (time, x) in [(100_000_000, 800), (120_000_000, 1_100)] {
++        for (time, x) in [(100_000_000, 500), (120_000_000, 520)] {
+             actions.extend(
+                 interpreter
+                     .ingest(&input(time, false, vec![contact(1, x, 30)]), None)
+-                    .expect("sweep back")
++                    .expect("wobble")
+                     .actions,
+             );
+         }
+-        assert_eq!(actions, [StockAction::ClipboardPage(-1)]);
++        actions.extend(interpreter.ingest(&input(140_000_000, false, Vec::new()), None).expect("release").actions);
++        assert_eq!(actions, [StockAction::CopyClipboard(0)]);
++        // a clean tap copies once
++        let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
++        interpreter.ingest(&input(200_000_000, false, vec![contact(1, 800, 30)]), None).expect("press");
++        let release = interpreter.ingest(&input(260_000_000, false, Vec::new()), None).expect("release");
++        assert_eq!(release.actions, [StockAction::CopyClipboard(1)]);
+     }
+ 
+     #[test]
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 5399983..8117ef2 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -592,11 +592,10 @@ pub enum StockAction {
+     ToggleFullCharge,
+     SetTheme(ColorTheme),
+     /// Makes this clipboard history entry (0 = newest) the clipboard content again.
+-    /// The index is the slot on the page; the renderer adds the page shown.
+     CopyClipboard(u8),
+-    /// Finger swept across the clipboard page: +1 shows the four older
+-    /// entries, -1 the four newer ones.
+-    ClipboardPage(i8),
++    /// The clipboard history follows the finger: scroll of the strip, in native
++    /// pixels from the newest entry (clamped by the renderer).
++    ClipboardScroll(u16),
+     /// Unfolds the compact volume key of the main page (mute, slider, output).
+     ExpandAudio,
+     /// Unfolds (or folds back) the power profiles from the battery of the system page.
+@@ -649,8 +648,6 @@ enum Item {
+     Close,
+     /// Main bar key opening the clipboard history.
+     ClipboardKey,
+-    /// Clipboard history entry (0 = newest).
+-    ClipEntry(u8),
+     /// One key for both lights: a tap opens the lights page, a drag on the
+     /// left (display) or right (keyboard) half sets that level.
+     Lights,
+@@ -770,17 +767,21 @@ const LOVED: Rgb = Rgb {
+     blue: 88,
+ };
+ 
+-/// Entries shown at once on the clipboard page.
+-pub const CLIPBOARD_SLOTS: usize = 4;
+-
+-/// Clipboard history: four entries (a sweep shows the older ones); a touch copies one back.
+-const CLIPBOARD_PAGE: [Slot; 5] = [
+-    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+-    slot(Item::ClipEntry(0), 278, 461, 1),
+-    slot(Item::ClipEntry(1), 755, 461, 2),
+-    slot(Item::ClipEntry(2), 1_232, 461, 3),
+-    slot(Item::ClipEntry(3), 1_709, 461, 4),
+-];
++/// Clipboard history: a strip of entries side by side from `CLIP_STRIP_X`
++/// to the right end, scrolled by the finger; a touch copies one back.
++const CLIPBOARD_PAGE: [Slot; 1] = [slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0)];
++const CLIP_STRIP_X: u32 = 278;
++const CLIP_ENTRY_WIDTH: u32 = 461;
++const CLIP_ENTRY_PITCH: u32 = 477;
++
++/// Furthest scroll of the clipboard strip (native pixels) for `count` entries:
++/// the oldest entry then ends at the right edge.
++#[must_use]
++pub fn clipboard_max_scroll(count: usize) -> u16 {
++    let count = u32::try_from(count).unwrap_or(u32::MAX).max(1);
++    let total = count.saturating_mul(CLIP_ENTRY_PITCH) - (CLIP_ENTRY_PITCH - CLIP_ENTRY_WIDTH);
++    u16::try_from(total.saturating_sub(AUDIO_RIGHT - CLIP_STRIP_X)).unwrap_or(u16::MAX)
++}
+ 
+ /// Plexamp: close | cover and title | waveform | heart | previous, play, next | options.
+ const PLAYER_PAGE: [Slot; 8] = [
+@@ -938,6 +939,8 @@ pub struct StockBar {
+     /// Unfolding of the main-page volume, or of the system-page power profiles
+     /// (0 = compact key, `AUDIO_OPEN` = unfolded).
+     audio_open: u16,
++    /// Scroll of the clipboard strip in native pixels (0 = newest entry first).
++    clip_scroll: u16,
+ }
+ 
+ impl StockBar {
+@@ -964,6 +967,7 @@ impl StockBar {
+                 forecast: false,
+                 agenda: false,
+                 audio_open: 0,
++                clip_scroll: 0,
+             })
+         }
+     }
+@@ -993,6 +997,30 @@ impl StockBar {
+         Self { page, ..self }
+     }
+ 
++    /// Same bar with the clipboard strip scrolled by `scroll` native pixels.
++    #[must_use]
++    pub const fn with_clip_scroll(self, scroll: u16) -> Self {
++        Self {
++            clip_scroll: scroll,
++            ..self
++        }
++    }
++
++    #[must_use]
++    pub const fn clip_scroll(self) -> u16 {
++        self.clip_scroll
++    }
++
++    /// Clipboard entry under `x` (display pixels), gaps excluded.
++    fn clip_entry_at(self, x: u32) -> Option<u8> {
++        let start = self.scaled_x(CLIP_STRIP_X);
++        let position = x.checked_sub(start)? + self.scaled_x(u32::from(self.clip_scroll));
++        let pitch = self.scaled_x(CLIP_ENTRY_PITCH).max(1);
++        (position % pitch < self.scaled_x(CLIP_ENTRY_WIDTH))
++            .then(|| u8::try_from(position / pitch).ok())
++            .flatten()
++    }
++
+     #[must_use]
+     pub const fn capabilities_contain(self, capability: StockCapabilities) -> bool {
+         self.capabilities.contains(capability)
+@@ -1188,6 +1216,9 @@ impl StockBar {
+                 .find(|index| contains(self.app_slot(*index), x, y))
+                 .map(StockAction::LaunchApp);
+         }
++        if self.page == Page::Clipboard && x >= self.scaled_x(CLIP_STRIP_X) {
++            return self.clip_entry_at(x).map(StockAction::CopyClipboard);
++        }
+         let item = self
+             .page_items()
+             .into_iter()
+@@ -1259,7 +1290,6 @@ impl StockBar {
+             Item::SystemMeter if self.agenda && !self.reading => StockAction::OpenCalendar,
+             Item::SystemMeter => StockAction::OpenPage(Page::System),
+             Item::ClipboardKey => StockAction::OpenPage(Page::Clipboard),
+-            Item::ClipEntry(index) => StockAction::CopyClipboard(index),
+             Item::Mute => StockAction::ToggleMute,
+             Item::VolumePill | Item::AudioMore => StockAction::OpenPage(Page::Volume),
+             Item::AudioKey => StockAction::ExpandAudio,
+@@ -1409,41 +1439,104 @@ impl StockBar {
+             start = end;
+         }
+         if self.page() == Page::Clipboard {
+-            self.draw_clipboard_pages(frame, system);
++            self.draw_clipboard_strip(frame, pressed, system)?;
+         }
+         Ok(())
+     }
+ 
+-    /// One dash per page of four entries under the history, the page shown
+-    /// lit; nothing while everything fits on one page.
+-    fn draw_clipboard_pages(self, frame: &mut Xrgb8888Frame<'_>, system: &SystemInfo) {
+-        let pages = system.clipboard.len().div_ceil(CLIPBOARD_SLOTS);
+-        if pages < 2 {
+-            return;
+-        }
+-        let items = self.page_items();
+-        let entries: Vec<Rectangle> = items
+-            .iter()
+-            .filter(|item| matches!(item.item, Item::ClipEntry(_)))
+-            .map(|item| item.bounds)
+-            .collect();
+-        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+-            return;
++    /// The clipboard strip: drawn whole entries in a wider scratch frame (the
++    /// drawing helpers do not clip), then its visible window copied in, and a
++    /// scroll bar under it when the history is longer than the bar.
++    fn draw_clipboard_strip(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        pressed: Option<StockAction>,
++        system: &SystemInfo,
++    ) -> Result<(), StockSliceError> {
++        let area = Rectangle {
++            x: self.scaled_x(CLIP_STRIP_X),
++            y: self.scaled_y(PLATE_Y),
++            width: self.width.saturating_sub(self.scaled_x(CLIP_STRIP_X)).max(1),
++            height: self.scaled_y(PLATE_HEIGHT).max(1),
+         };
+-        let shown = system.clipboard_offset / CLIPBOARD_SLOTS;
+-        let dash = self.scaled_x(28);
+-        let gap = self.scaled_x(10);
+-        let height = self.scaled_y(3).max(2);
+-        let count = u32::try_from(pages).unwrap_or(1);
+-        let total = dash * count + gap * (count - 1);
+-        let span_start = first.x;
+-        let span = last.x + last.width - first.x;
+-        let x0 = span_start + span.saturating_sub(total) / 2;
+-        let y = (first.y + first.height).saturating_sub(self.scaled_y(6) + height);
+-        for page in 0..count {
+-            let alpha = if usize::try_from(page).is_ok_and(|page| page == shown) { 230 } else { 70 };
+-            speck(frame, x0 + page * (dash + gap), y, (dash, height), LABEL, alpha);
++        let pitch = self.scaled_x(CLIP_ENTRY_PITCH).max(1);
++        let entry_width = self.scaled_x(CLIP_ENTRY_WIDTH).max(1);
++        let scroll = self.scaled_x(u32::from(self.clip_scroll));
++        // the scratch frame starts one pitch left of the window and ends one right
++        let scratch_width = area.width + 2 * pitch;
++        let mut pixels = vec![0_u8; usize::try_from(scratch_width * area.height * 4).unwrap_or(0)];
++        let mut scratch = Xrgb8888Frame::new(scratch_width, area.height, scratch_width * 4, &mut pixels)?;
++        scratch.clear(BACKGROUND);
++        let count = system.clipboard.len().max(1);
++        let first = scroll / pitch;
++        let inset = self.scaled_y(PRESSED_INSET);
++        let padding = self.scaled_x(14);
++        for index in first..=(scroll + area.width) / pitch {
++            let Ok(position) = usize::try_from(index) else { break };
++            if position >= count {
++                break;
++            }
++            let left = pitch + index * pitch - scroll;
++            let bounds = Rectangle {
++                x: left,
++                y: 0,
++                width: entry_width,
++                height: area.height,
++            };
++            stock_art::draw_gradient_plate(
++                &mut scratch,
++                bounds,
++                self.scaled_y(CAPSULE_RADIUS).max(1),
++                PLATE_TOP,
++                PLATE_BOTTOM,
++            )?;
++            if u8::try_from(index).is_ok_and(|index| pressed == Some(StockAction::CopyClipboard(index))) {
++                stock_art::draw_gradient_plate(
++                    &mut scratch,
++                    Rectangle {
++                        x: left + inset,
++                        y: inset,
++                        width: entry_width.saturating_sub(2 * inset).max(1),
++                        height: area.height.saturating_sub(2 * inset).max(1),
++                    },
++                    self.scaled_y(CAPSULE_RADIUS - PRESSED_INSET).max(1),
++                    PRESSED_TOP,
++                    PRESSED_BOTTOM,
++                )?;
++            }
++            let text = system
++                .clipboard
++                .get(position)
++                .map_or("Historique vide", String::as_str);
++            let text_bounds = Rectangle {
++                x: left + padding,
++                width: entry_width.saturating_sub(2 * padding).max(1),
++                ..bounds
++            };
++            stock_art::draw_text(&mut scratch, text_bounds, text, LABEL, Align::Center)?;
++        }
++        // XRGB (B, G, R, X) of the window to opaque RGBA
++        let row_bytes = usize::try_from(scratch_width * 4).unwrap_or(0);
++        let skip = usize::try_from(pitch * 4).unwrap_or(0);
++        let window = usize::try_from(area.width * 4).unwrap_or(0);
++        let mut rgba = Vec::with_capacity(window * usize::try_from(area.height).unwrap_or(0));
++        for row in scratch.as_bytes().chunks_exact(row_bytes) {
++            for pixel in row[skip..skip + window].chunks_exact(4) {
++                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
++            }
++        }
++        frame.blend_rgba(area, &rgba)?;
++        let max_scroll = u32::from(clipboard_max_scroll(system.clipboard.len()));
++        if max_scroll > 0 {
++            let total = area.width + self.scaled_x(max_scroll);
++            let thumb = (area.width * area.width / total).max(self.scaled_x(40));
++            let travel = area.width.saturating_sub(thumb);
++            let offset = travel * u32::from(self.clip_scroll).min(max_scroll) / max_scroll;
++            let height = self.scaled_y(3).max(2);
++            let y = (area.y + area.height).saturating_sub(self.scaled_y(4) + height);
++            speck(frame, area.x + offset, y, (thumb, height), LABEL, 150);
+         }
++        Ok(())
+     }
+ 
+     /// Pressed (or playing) shading of a key.
+@@ -1514,16 +1607,6 @@ impl StockBar {
+         match item.item {
+             Item::Apps => stock_art::draw_symbol(frame, bounds, Symbol::Apps, LABEL)?,
+             Item::ClipboardKey => stock_art::draw_symbol(frame, bounds, Symbol::Clipboard, LABEL)?,
+-            Item::ClipEntry(index) => {
+-                let text = match system.clipboard.get(system.clipboard_offset + usize::from(index)) {
+-                    Some(entry) => entry.as_str(),
+-                    None if index == 0 => "Historique vide",
+-                    None => "",
+-                };
+-                if !text.is_empty() {
+-                    stock_art::draw_text(frame, bounds, text, LABEL, Align::Center)?;
+-                }
+-            }
+             Item::Close => stock_art::draw_symbol(frame, bounds, Symbol::Close, LABEL)?,
+             Item::Lights => {
+                 // display and keyboard side by side, each with its gauge, one tap target
+@@ -2658,7 +2741,7 @@ impl StockBar {
+             | Item::Effects
+             | Item::CallMic => self.capabilities.contains(StockCapabilities::AUDIO),
+             Item::Apps => self.app_count > 0,
+-            Item::ClipboardKey | Item::ClipEntry(_) => true,
++            Item::ClipboardKey => true,
+             Item::Close
+             | Item::SystemMeter
+             | Item::Forecast
+@@ -3018,46 +3101,44 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn clipboard_page_entries_copy_their_line_back() {
++    fn clipboard_strip_entries_copy_their_line_back_wherever_it_is_scrolled() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap().with_page(Page::Clipboard);
+         let items = bar.page_items();
+-        assert_eq!(items.len(), 5);
++        assert_eq!(items.len(), 1);
+         assert_eq!(bar.action_at(at(items[0].bounds.x + 10), false), Some(StockAction::ClosePage));
+-        for (index, item) in items[1..].iter().enumerate() {
+-            let index = u8::try_from(index).unwrap();
+-            assert_eq!(item.item, Item::ClipEntry(index));
+-            assert_eq!(
+-                bar.action_at(at(item.bounds.x + item.bounds.width / 2), false),
+-                Some(StockAction::CopyClipboard(index))
+-            );
+-        }
++        for index in 0..4_u8 {
++            let x = CLIP_STRIP_X + u32::from(index) * CLIP_ENTRY_PITCH + CLIP_ENTRY_WIDTH / 2;
++            assert_eq!(bar.action_at(at(x), false), Some(StockAction::CopyClipboard(index)));
++        }
++        // the gap between two entries copies nothing
++        assert_eq!(bar.action_at(at(CLIP_STRIP_X + CLIP_ENTRY_WIDTH + 5), false), None);
++        // scrolled by one and a half entries: the left edge shows entry 1's right half
++        let scrolled = bar.with_clip_scroll(u16::try_from(CLIP_ENTRY_PITCH * 3 / 2).unwrap());
++        assert_eq!(scrolled.action_at(at(CLIP_STRIP_X + 10), false), Some(StockAction::CopyClipboard(1)));
++        assert_eq!(scrolled.action_at(at(2_160), false), Some(StockAction::CopyClipboard(5)));
++        // the oldest of twenty entries ends at the right edge at full scroll
++        let full = bar.with_clip_scroll(clipboard_max_scroll(20));
++        assert_eq!(full.action_at(at(2_160), false), Some(StockAction::CopyClipboard(19)));
++        assert_eq!(clipboard_max_scroll(4), 0);
+     }
+ 
+     #[test]
+-    fn the_clipboard_page_shows_the_entries_of_its_offset_and_page_dashes() {
++    fn the_clipboard_strip_moves_with_its_scroll() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap().with_page(Page::Clipboard);
+         let mut system = SystemInfo::default();
+         system.clipboard = (0..9).map(|index| format!("entrée {index}")).collect();
+-        let draw = |system: &SystemInfo| {
++        let draw = |bar: StockBar, system: &SystemInfo| {
+             let mut pixels = vec![0_u8; (NATIVE_WIDTH * NATIVE_HEIGHT * 4) as usize];
+             let mut frame =
+                 Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
+             bar.render_page(&mut frame, false, StockLevels::default(), None, &[], system).unwrap();
+             pixels
+         };
+-        let newest = draw(&system);
+-        system.clipboard_offset = 4;
+-        let older = draw(&system);
+-        system.clipboard_offset = 8;
+-        let oldest = draw(&system);
+-        assert_ne!(newest, older);
+-        assert_ne!(older, oldest);
+-        // the page dashes: four entries fit on one page, five do not
+-        let mut four = SystemInfo::default();
+-        four.clipboard = (0..4).map(|index| format!("entrée {index}")).collect();
+-        let mut five = four.clone();
+-        five.clipboard.push("entrée 4".to_owned());
+-        assert_ne!(draw(&four), draw(&five));
++        let newest = draw(bar, &system);
++        assert_ne!(newest, draw(bar.with_clip_scroll(37), &system));
++        // fully scrolled and empty histories draw without error
++        let _ = draw(bar.with_clip_scroll(clipboard_max_scroll(9)), &system);
++        let _ = draw(bar, &SystemInfo::default());
+     }
+ 
+     #[test]
+@@ -3321,6 +3402,9 @@ mod tests {
+             "ssh benoit@192.168.0.223 journalctl -k -b".to_owned(),
+             "Bonjour, les fichiers sont dans le dossier partagé ⏎ Bonne journée".to_owned(),
+             "https://github.com/t2linux/linux-t2-patches".to_owned(),
++            "cargo test -p t1-touchbar".to_owned(),
++            "Réunion jeudi 14 h, salle 2".to_owned(),
++            "/etc/pipewire/pipewire.conf.d/51-t2-dsp.conf".to_owned(),
+         ];
+         // Plexamp: a real `t1-plexamp state` answer when given, else a made-up one
+         let state = std::env::var("T1_PREVIEW_PLAYER")
+@@ -3359,6 +3443,7 @@ mod tests {
+             ("system-modes", Page::System, AUDIO_OPEN, levels),
+             ("call", Page::Call, 0, levels),
+             ("historique", Page::Clipboard, 0, levels),
++            ("historique-defile", Page::Clipboard, 0, levels),
+             ("plexamp-accueil", Page::Main, 0, headset),
+             ("plexamp", Page::Player, 0, headset),
+             ("plexamp-options", Page::PlayerMenu, 0, headset),
+@@ -3371,6 +3456,7 @@ mod tests {
+                 .with_plexamp(name.starts_with("plexamp"))
+                 .with_reading(name.starts_with("plexamp"))
+                 .with_audio_open(open)
++                .with_clip_scroll(if name == "historique-defile" { 700 } else { 0 })
+                 .render_page(&mut frame, false, levels, None, &[], &system)
+                 .unwrap();
+             let mut ppm = format!("P6 {NATIVE_WIDTH} {NATIVE_HEIGHT} 255\n").into_bytes();
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index 22568c6..366d260 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -46,8 +46,6 @@ pub struct SystemInfo {
+     pub now_playing: Option<String>,
+     /// Clipboard history, newest first (provider `clip-list`), filled by the renderer.
+     pub clipboard: Vec<String>,
+-    /// First history entry shown on the clipboard page (a multiple of four).
+-    pub clipboard_offset: usize,
+     /// Plexamp state (provider `plex-state`), filled by the renderer on the player pages.
+     pub player: crate::player::PlayerInfo,
+     /// Track position shown, interpolated by the renderer between two polls (ms).
+-- 
+2.47.3
+
+From 4a8ba857366af9030a00706b599b4358de070768 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 18:32:39 +0100
+Subject: [PATCH 05/13] =?UTF-8?q?Touch=20Bar=20:=20page=20Outils=20(presse?=
+ =?UTF-8?q?-papiers,=20lanceur=20d'applications,=20minuteur)=20derri=C3=A8?=
+ =?UTF-8?q?re=20la=20touche=20=E2=A0=BF=20;=20minuteur=20de=2025=20min=20r?=
+ =?UTF-8?q?=C3=A9glable=20au=20gliss=C3=A9=20(5=20=C3=A0=2090),=20pastille?=
+ =?UTF-8?q?=20sur=20l'accueil=20=C3=A0=20la=20place=20du=20presse-papiers,?=
+ =?UTF-8?q?=20clignotement=20=C3=A0=20la=20fin?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/builtin_renderer.rs |  94 ++++++++++++++-
+ crates/t1-touchbar/src/stock_art.rs        |   6 +
+ crates/t1-touchbar/src/stock_icons.rs      | 128 +++++++++++++++++++++
+ crates/t1-touchbar/src/stock_slice.rs      | 110 ++++++++++++++++--
+ 4 files changed, 324 insertions(+), 14 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index 67960c3..d2ee267 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -71,6 +71,11 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
+ const OVERLAY_FADE_DURATION: Duration = Duration::from_millis(150);
+ const ENROLLMENT_PROGRESS_DURATION: Duration = Duration::from_millis(220);
+ /// Volume, lights and power pages go back to the main page after this idle time.
++/// Minutes of a timer started with a tap.
++const TIMER_DEFAULT_MINUTES: u8 = 25;
++/// How long a finished timer blinks.
++const TIMER_RING: Duration = Duration::from_secs(20);
++const TOOLS_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+ const PAGE_TIMEOUT: Duration = Duration::from_secs(6);
+ /// The system monitor stays longer: it is read, not operated.
+ const SYSTEM_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+@@ -443,6 +448,11 @@ struct RendererSession {
+     keyboard_restore: u8,
+     /// Start of the current call (an application recording from the microphone).
+     call_started_at: Option<Duration>,
++    /// Timer: minutes it starts with, end instant while it runs, end of the blinking.
++    timer_minutes: u8,
++    timer_ends_at: Option<Duration>,
++    timer_ring_until: Option<Duration>,
++    timer_shown: Option<u32>,
+     /// Call page closed by the user: not reopened until the call ends.
+     call_dismissed: bool,
+     /// Last selection marker seen (`None` until the first desktop state).
+@@ -544,6 +554,10 @@ impl RendererSession {
+             system_sampled_at: None,
+             keyboard_restore: DEFAULT_KEYBOARD_LEVEL,
+             call_started_at: None,
++            timer_minutes: TIMER_DEFAULT_MINUTES,
++            timer_ends_at: None,
++            timer_ring_until: None,
++            timer_shown: None,
+             call_dismissed: false,
+             selection_seen: None,
+             clipboard_refresh: false,
+@@ -1046,6 +1060,27 @@ impl RendererSession {
+                 }
+                 Ok(())
+             }
++            StockAction::TimerToggle => {
++                if self.timer_ends_at.is_some() || self.timer_ring_until.is_some() {
++                    self.timer_ends_at = None;
++                    self.timer_ring_until = None;
++                } else {
++                    let seconds = u64::from(self.timer_minutes) * 60;
++                    self.timer_ends_at = Some(self.now + Duration::from_secs(seconds));
++                }
++                self.timer_shown = None;
++                self.page_touched_at = self.now;
++                self.dirty = true;
++                Ok(())
++            }
++            StockAction::SetTimerMinutes(minutes) => {
++                if self.timer_ends_at.is_none() {
++                    self.timer_minutes = minutes.clamp(1, 180);
++                    self.dirty = true;
++                }
++                self.page_touched_at = self.now;
++                Ok(())
++            }
+             StockAction::ClipboardScroll(scroll) => {
+                 let scroll = scroll.min(clipboard_max_scroll(self.system.clipboard.len()));
+                 self.set_clip_scroll(scroll);
+@@ -1240,6 +1275,9 @@ impl RendererSession {
+             .then(|| self.touch_view())
+             .flatten();
+         let call_seconds = self.call_seconds(self.now);
++        let timer_remaining = self.timer_remaining(self.now);
++        let timer_minutes = self.timer_minutes;
++        let timer_ringing = self.timer_ring_until.is_some() && self.now.as_secs() % 2 == 0;
+         let mut frame = Xrgb8888Frame::new(
+             self.dimensions.width(),
+             self.dimensions.height(),
+@@ -1257,6 +1295,9 @@ impl RendererSession {
+                     keyboard_backlight: self.shown_levels.keyboard_backlight,
+                     volume: self.shown_levels.volume,
+                     call_seconds,
++                    timer_remaining,
++                    timer_minutes,
++                    timer_ringing,
+                     ..self.levels
+                 },
+                 self.input.pressed(),
+@@ -1351,6 +1392,7 @@ impl RendererSession {
+         self.now = now;
+         self.report_frame_stall(now);
+         self.advance_idle(now);
++        self.advance_timer(now);
+         self.advance_touch_debug(now);
+         self.advance_overlay_fade(now);
+         self.advance_enrollment_progress(now);
+@@ -1757,6 +1799,7 @@ impl RendererSession {
+             Page::Clipboard => Some(CLIPBOARD_PAGE_TIMEOUT),
+             Page::Player => Some(PLAYER_PAGE_TIMEOUT),
+             Page::PlayerMenu | Page::PlayerQueue => Some(CLIPBOARD_PAGE_TIMEOUT),
++            Page::Tools => Some(TOOLS_PAGE_TIMEOUT),
+             _ => None,
+         };
+         if timeout.is_some_and(|timeout| {
+@@ -1843,6 +1886,44 @@ impl RendererSession {
+         }
+     }
+ 
++    /// Whole seconds left on the running timer (rounded up, so it shows the full time at the start).
++    fn timer_remaining(&self, now: Duration) -> Option<u32> {
++        self.timer_ends_at.map(|end| {
++            let left = end.saturating_sub(now);
++            u32::try_from(left.as_secs() + u64::from(left.subsec_nanos() > 0)).unwrap_or(u32::MAX)
++        })
++    }
++
++    /// Counts the timer down, ends it (the bar wakes, the tools page opens and blinks) and stops the blinking.
++    fn advance_timer(&mut self, now: Duration) {
++        if self.timer_ends_at.is_some_and(|end| now >= end) {
++            self.timer_ends_at = None;
++            self.timer_ring_until = Some(now + TIMER_RING);
++            self.touched_at = Some(now);
++            if self.stock.page() == Page::Main {
++                self.set_page(Page::Tools);
++            }
++        }
++        if self.timer_ring_until.is_some_and(|until| now >= until) {
++            self.timer_ring_until = None;
++            self.dirty = true;
++        }
++        let shown = if self.timer_ring_until.is_some() {
++            Some(now.as_secs() as u32 % 2)
++        } else {
++            self.timer_remaining(now)
++        };
++        if shown != self.timer_shown {
++            self.timer_shown = shown;
++            self.dirty = true;
++        }
++        let stock = self.stock.with_timer(self.timer_ends_at.is_some() || self.timer_ring_until.is_some());
++        if stock != self.stock && self.input.is_idle() {
++            self.stock = stock;
++            self.input.set_stock(stock);
++        }
++    }
++
+     fn call_seconds(&self, now: Duration) -> u32 {
+         self.call_started_at.map_or(0, |start| {
+             u32::try_from(now.saturating_sub(start).as_secs()).unwrap_or(u32::MAX)
+@@ -2012,6 +2093,7 @@ impl RendererSession {
+         )
+         .with_page(self.stock.page())
+         .with_call(self.levels.call.is_some())
++        .with_timer(self.timer_ends_at.is_some() || self.timer_ring_until.is_some())
+         .with_audio_open(self.stock.audio_open())
+         // kept across a rebuild (a player appearing): no media keys flash meanwhile
+         .with_reading(self.stock.reading())
+@@ -2059,6 +2141,9 @@ impl RendererSession {
+             effects: state.effects,
+             call: self.levels.call,
+             call_seconds: 0,
++            timer_remaining: None,
++            timer_minutes: 0,
++            timer_ringing: false,
+             camera_live: state.camera_live,
+             camera_blocked: state.camera_blocked,
+             power_profile: state.power_profile,
+@@ -2877,6 +2962,8 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::TogglePower
+         | StockAction::Player(_)
+         | StockAction::PlayerJump(_)
++        | StockAction::TimerToggle
++        | StockAction::SetTimerMinutes(_)
+         | StockAction::PlayerScrub(_) => return None,
+     })
+ }
+@@ -3631,12 +3718,13 @@ mod tests {
+         interpreter
+             .ingest(&input(3, false, vec![contact(2, 15, 8)]), None)
+             .expect("inactive function press");
+-        assert!(
++        // without fn the touch reaches the main page key (Tools) under it, never a function key
++        assert_eq!(
+             interpreter
+                 .ingest(&input(4, false, Vec::new()), None)
+                 .expect("inactive function release")
+-                .actions
+-                .is_empty()
++                .actions,
++            [StockAction::OpenPage(Page::Tools)]
+         );
+     }
+ 
+diff --git a/crates/t1-touchbar/src/stock_art.rs b/crates/t1-touchbar/src/stock_art.rs
+index a63a47f..99b0972 100644
+--- a/crates/t1-touchbar/src/stock_art.rs
++++ b/crates/t1-touchbar/src/stock_art.rs
+@@ -59,6 +59,9 @@ pub(crate) enum Symbol {
+     WeatherShowers,
+     WeatherSnow,
+     WeatherStorm,
++    Timer,
++    Screenshot,
++    Record,
+ }
+ 
+ /// Horizontal placement of a text run inside its bounds.
+@@ -359,6 +362,9 @@ pub(crate) fn draw_symbol(
+         Symbol::WeatherShowers => stock_icons::WEATHER_SHOWERS,
+         Symbol::WeatherSnow => stock_icons::WEATHER_SNOW,
+         Symbol::WeatherStorm => stock_icons::WEATHER_STORM,
++        Symbol::Timer => stock_icons::TIMER,
++        Symbol::Screenshot => stock_icons::SCREENSHOT,
++        Symbol::Record => stock_icons::RECORD,
+     };
+     draw_label(frame, bounds, mask, color)
+ }
+diff --git a/crates/t1-touchbar/src/stock_icons.rs b/crates/t1-touchbar/src/stock_icons.rs
+index 1b2a064..6bbfc68 100644
+--- a/crates/t1-touchbar/src/stock_icons.rs
++++ b/crates/t1-touchbar/src/stock_icons.rs
+@@ -1960,3 +1960,131 @@ pub(crate) const WEATHER_STORM: AlphaMask = AlphaMask {
+     height: 28,
+     pixels: WEATHER_STORM_PIXELS,
+ };
++
++// --- page Outils (outils-icons.py) ---
++
++const TIMER_PIXELS: &[u8] = &[
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 4, 44, 51, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 45,
++    44, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 86, 226, 255, 255, 243, 128, 3, 0, 0, 0, 0, 0, 0,
++    0, 87, 228, 255, 255, 239, 127, 3, 0, 0, 0, 0, 0, 0, 89, 255, 255, 255, 255, 255, 255, 122, 0, 0,
++    0, 0, 0, 0, 62, 254, 255, 255, 255, 255, 255, 150, 0, 0, 0, 0, 0, 4, 231, 255, 255, 255, 255, 252,
++    138, 8, 0, 0, 0, 0, 0, 0, 0, 96, 239, 255, 255, 255, 255, 254, 41, 0, 0, 0, 0, 48, 255, 255,
++    255, 255, 215, 57, 0, 28, 106, 149, 177, 181, 158, 120, 46, 0, 27, 181, 255, 255, 255, 255, 109, 0, 0, 0,
++    0, 57, 255, 255, 252, 139, 9, 53, 187, 254, 255, 255, 255, 255, 255, 255, 255, 215, 85, 1, 97, 239, 255, 255,
++    117, 0, 0, 0, 0, 11, 246, 216, 57, 4, 147, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 190,
++    20, 28, 182, 255, 63, 0, 0, 0, 0, 0, 72, 9, 10, 187, 255, 255, 255, 255, 255, 237, 208, 199, 229, 255,
++    255, 255, 255, 255, 222, 37, 0, 79, 1, 0, 0, 0, 0, 0, 0, 1, 169, 255, 255, 255, 254, 168, 57, 2,
++    0, 0, 0, 38, 136, 245, 255, 255, 255, 216, 16, 0, 0, 0, 0, 0, 0, 0, 0, 107, 255, 255, 255, 238,
++    70, 0, 0, 0, 47, 77, 0, 0, 0, 35, 212, 255, 255, 255, 168, 0, 0, 0, 0, 0, 0, 0, 14, 234,
++    255, 255, 246, 53, 0, 0, 0, 0, 184, 248, 0, 0, 0, 0, 18, 219, 255, 255, 254, 56, 0, 0, 0, 0,
++    0, 0, 114, 255, 255, 255, 111, 0, 0, 0, 0, 0, 191, 255, 0, 0, 0, 0, 0, 51, 253, 255, 255, 175,
++    0, 0, 0, 0, 0, 0, 195, 255, 255, 227, 6, 0, 0, 0, 0, 0, 191, 255, 0, 0, 0, 0, 0, 0,
++    171, 255, 255, 246, 11, 0, 0, 0, 0, 10, 252, 255, 255, 145, 0, 0, 0, 0, 0, 0, 191, 255, 0, 0,
++    0, 0, 0, 0, 83, 255, 255, 255, 69, 0, 0, 0, 0, 35, 255, 255, 255, 92, 0, 0, 0, 45, 68, 68,
++    208, 255, 0, 0, 0, 0, 0, 0, 29, 255, 255, 255, 98, 0, 0, 0, 0, 57, 255, 255, 255, 70, 0, 0,
++    36, 255, 255, 255, 255, 248, 0, 0, 0, 0, 0, 0, 7, 255, 255, 255, 121, 0, 0, 0, 0, 43, 255, 255,
++    255, 86, 0, 0, 3, 110, 136, 136, 136, 78, 0, 0, 0, 0, 0, 0, 23, 255, 255, 255, 106, 0, 0, 0,
++    0, 18, 255, 255, 255, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 255, 255, 255,
++    80, 0, 0, 0, 0, 0, 213, 255, 255, 207, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    145, 255, 255, 253, 22, 0, 0, 0, 0, 0, 137, 255, 255, 255, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 25, 244, 255, 255, 200, 0, 0, 0, 0, 0, 0, 31, 249, 255, 255, 225, 22, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 3, 182, 255, 255, 255, 87, 0, 0, 0, 0, 0, 0, 0, 146, 255, 255, 255, 206,
++    28, 0, 0, 0, 0, 0, 0, 0, 0, 8, 163, 255, 255, 255, 207, 2, 0, 0, 0, 0, 0, 0, 0, 10,
++    210, 255, 255, 255, 233, 105, 7, 0, 0, 0, 0, 1, 73, 210, 255, 255, 255, 244, 41, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 137, 255, 255, 255, 255, 255, 242, 176, 144, 140, 165, 229, 255, 255, 255, 255, 255, 204, 7, 0,
++    0, 0, 0, 0, 0, 0, 0, 71, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 134, 0, 0, 0, 0, 0, 0, 0, 0, 113, 255, 255, 255, 176, 238, 255, 255, 255, 255, 255, 255, 255,
++    255, 250, 164, 241, 255, 255, 174, 0, 0, 0, 0, 0, 0, 0, 0, 19, 196, 240, 113, 0, 14, 96, 171, 222,
++    244, 248, 230, 184, 117, 29, 0, 61, 224, 223, 55, 0, 0, 0, 0, 0,
++];
++
++pub(crate) const TIMER: AlphaMask = AlphaMask {
++    width: 28,
++    height: 28,
++    pixels: TIMER_PIXELS,
++};
++
++const SCREENSHOT_PIXELS: &[u8] = &[
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 181, 252, 255, 255, 255, 255, 252, 181, 16, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 200, 255, 255, 255, 255, 255, 255, 255, 255, 205, 18,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 200, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 205, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 45, 108, 119, 119, 203, 255, 255, 255, 234,
++    137, 136, 136, 137, 234, 255, 255, 255, 203, 119, 119, 108, 44, 0, 0, 0, 0, 18, 176, 255, 255, 255, 255, 255,
++    255, 255, 234, 46, 0, 0, 0, 0, 46, 234, 255, 255, 255, 255, 255, 255, 255, 174, 17, 0, 9, 204, 255, 255,
++    255, 255, 255, 255, 255, 235, 46, 0, 0, 0, 0, 0, 0, 46, 235, 255, 255, 255, 255, 255, 255, 255, 203, 8,
++    119, 255, 255, 255, 255, 255, 255, 255, 210, 45, 0, 0, 0, 0, 0, 0, 0, 0, 45, 210, 255, 255, 255, 255,
++    255, 255, 255, 117, 211, 255, 255, 234, 55, 1, 0, 0, 0, 0, 21, 131, 206, 244, 244, 206, 130, 21, 0, 0,
++    0, 0, 1, 56, 234, 255, 255, 209, 248, 255, 255, 141, 0, 0, 0, 0, 0, 83, 241, 255, 255, 255, 255, 255,
++    255, 240, 81, 0, 0, 0, 0, 0, 142, 255, 255, 248, 255, 255, 255, 128, 0, 0, 0, 0, 83, 253, 255, 255,
++    255, 255, 255, 255, 255, 255, 253, 81, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 22,
++    241, 255, 255, 255, 218, 152, 152, 219, 255, 255, 255, 240, 20, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128,
++    0, 0, 0, 131, 255, 255, 255, 153, 6, 0, 0, 7, 155, 255, 255, 255, 129, 0, 0, 0, 128, 255, 255, 255,
++    255, 255, 255, 128, 0, 0, 0, 208, 255, 255, 218, 6, 0, 0, 0, 0, 7, 220, 255, 255, 206, 0, 0, 0,
++    128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 243, 255, 255, 151, 0, 0, 0, 0, 0, 0, 153, 255, 255,
++    242, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 242, 255, 255, 152, 0, 0, 0, 0, 0,
++    0, 154, 255, 255, 241, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 207, 255, 255, 219, 7,
++    0, 0, 0, 0, 7, 221, 255, 255, 205, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 130,
++    255, 255, 255, 155, 7, 0, 0, 7, 157, 255, 255, 255, 128, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128,
++    0, 0, 0, 21, 240, 255, 255, 255, 220, 153, 153, 221, 255, 255, 255, 239, 19, 0, 0, 0, 128, 255, 255, 255,
++    255, 255, 255, 128, 0, 0, 0, 0, 81, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 79, 0, 0, 0, 0,
++    128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 0, 0, 80, 240, 255, 255, 255, 255, 255, 255, 239, 79, 0,
++    0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 128, 0, 0, 0, 0, 0, 0, 20, 129, 205, 243, 242, 204,
++    128, 19, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 243, 255, 255, 158, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 158, 255, 255, 242, 193, 255, 255, 250, 120, 68, 68, 68,
++    68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 121, 250, 255, 255, 191, 85, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 83,
++    0, 155, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 154, 0, 0, 1, 110, 232, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 231, 108, 1, 0, 0, 0, 0, 3, 42, 66, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68,
++    68, 68, 68, 68, 68, 68, 66, 42, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++];
++
++pub(crate) const SCREENSHOT: AlphaMask = AlphaMask {
++    width: 28,
++    height: 28,
++    pixels: SCREENSHOT_PIXELS,
++};
++
++const RECORD_PIXELS: &[u8] = &[
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 26, 51, 51, 26, 4, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 95, 176, 245, 255, 255, 255, 255,
++    245, 175, 94, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 91, 223, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 222, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 159, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 166, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    7, 193, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 191, 7, 0, 0, 0, 0,
++    0, 0, 0, 0, 156, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 161,
++    0, 0, 0, 0, 0, 0, 0, 91, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 88, 0, 0, 0, 0, 0, 6, 221, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 222, 7, 0, 0, 0, 0, 95, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 93, 0, 0, 0, 0, 177, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 174, 0, 0, 0, 4, 245, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 244, 3, 0,
++    0, 27, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 25, 0, 0, 52, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 51, 0, 0, 51, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 50, 0, 0, 26, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 24, 0, 0, 4, 245, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 244, 3, 0, 0, 0, 175, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 172, 0, 0,
++    0, 0, 94, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 92, 0, 0, 0, 0, 6, 220, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 222, 6, 0, 0, 0, 0, 0, 89, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 86, 0, 0, 0, 0, 0, 0, 0, 155, 255, 255, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 160, 0, 0, 0, 0, 0, 0, 0, 0, 7, 191, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 190, 6, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 7, 157, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 164, 8, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 88, 221, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 220, 86, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 93, 173, 244, 255, 255, 255, 255, 244, 173, 92, 6,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 25, 51, 51, 25,
++    2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++];
++
++pub(crate) const RECORD: AlphaMask = AlphaMask {
++    width: 28,
++    height: 28,
++    pixels: RECORD_PIXELS,
++};
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 8117ef2..0bc7e26 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -413,6 +413,12 @@ pub struct StockLevels {
+     pub theme: Option<ColorTheme>,
+     /// Battery of the headset (USB dongle) in percent; `None` without one.
+     pub headset_battery: Option<u8>,
++    /// Seconds left on the timer; `None` when it is not running.
++    pub timer_remaining: Option<u32>,
++    /// Duration the timer starts with (minutes), set by a drag on its key.
++    pub timer_minutes: u8,
++    /// The timer has just ended: its key blinks.
++    pub timer_ringing: bool,
+ }
+ 
+ /// Application recognised from the stream recording the microphone.
+@@ -550,6 +556,8 @@ pub enum Page {
+     PlayerMenu,
+     /// The next tracks of the Plexamp queue; a touch plays one.
+     PlayerQueue,
++    /// Tools: clipboard, launcher, timer.
++    Tools,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -607,6 +615,10 @@ pub enum StockAction {
+     /// Finger dragged on the waveform (thousandths): shown at once, the seek is
+     /// sent once, when the finger lifts.
+     PlayerScrub(u16),
++    /// Starts the timer, or cancels the one running.
++    TimerToggle,
++    /// Duration of the next timer, in minutes (drag on the timer key).
++    SetTimerMinutes(u8),
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -646,8 +658,14 @@ impl From<FramebufferError> for StockSliceError {
+ enum Item {
+     Apps,
+     Close,
+-    /// Main bar key opening the clipboard history.
++    /// Tools page key opening the clipboard history.
+     ClipboardKey,
++    /// Tools page key opening the application launcher.
++    AppsLauncher,
++    /// Main-page chip with the time left; a tap opens the tools page.
++    TimerChip,
++    /// Tools page timer: a tap starts or cancels it, a drag sets the duration.
++    Timer,
+     /// One key for both lights: a tap opens the lights page, a drag on the
+     /// left (display) or right (keyboard) half sets that level.
+     Lights,
+@@ -728,7 +746,7 @@ const fn slot(item: Item, x: u32, width: u32, group: u8) -> Slot {
+ const MAIN_PAGE: [Slot; 6] = [
+     slot(Item::Apps, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+     slot(Item::Lights, 278, 280, 1),
+-    slot(Item::ClipboardKey, 574, 140, 2),
++    slot(Item::TimerChip, 574, 140, 2),
+     slot(Item::MediaPrevious, 730, 152, 3),
+     slot(Item::MediaPlayPause, 890, 152, 3),
+     slot(Item::MediaNext, 1_050, 152, 3),
+@@ -901,6 +919,14 @@ const CALL_PAGE: [Slot; 6] = [
+     slot(Item::VolumePill, 1_706, 464, 3),
+ ];
+ 
++/// Clipboard, launcher and timer.
++const TOOLS_PAGE: [Slot; 4] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::ClipboardKey, 278, 280, 1),
++    slot(Item::AppsLauncher, 574, 280, 2),
++    slot(Item::Timer, 870, 1_300, 3),
++];
++
+ /// Width kept for the icon at the left of sliders, the meter and labelled keys.
+ const ICON_ZONE: u32 = 64;
+ /// Width kept for the value at the right of sliders and meters.
+@@ -927,6 +953,8 @@ pub struct StockBar {
+     page: Page,
+     /// A call is in progress: the main-page meter becomes a way back to the call page.
+     call_active: bool,
++    /// A timer runs or rings: its chip shows on the main page.
++    timer_on: bool,
+     /// Plexamp is the player: the main-page meter (showing the track) opens its page.
+     plexamp: bool,
+     /// A player plays and `t1-plexamp state` describes it: the main-page meter shows
+@@ -962,6 +990,7 @@ impl StockBar {
+                 app_count: 0,
+                 page: Page::Main,
+                 call_active: false,
++                timer_on: false,
+                 plexamp: false,
+                 reading: false,
+                 forecast: false,
+@@ -1026,6 +1055,12 @@ impl StockBar {
+         self.capabilities.contains(capability)
+     }
+ 
++    /// Same bar knowing whether a timer runs (or rings): its chip shows on the main page.
++    #[must_use]
++    pub const fn with_timer(self, on: bool) -> Self {
++        Self { timer_on: on, ..self }
++    }
++
+     /// Same bar knowing whether a call is in progress.
+     #[must_use]
+     pub const fn with_call(self, active: bool) -> Self {
+@@ -1240,6 +1275,10 @@ impl StockBar {
+             .find(|item| x >= item.bounds.x && x < item.bounds.x + item.bounds.width)?;
+         match item.item {
+             Item::PlayerWave => Some(StockAction::PlayerScrub(self.wave_permille(item.bounds, x))),
++            // 5 to 90 minutes along the key
++            Item::Timer => Some(StockAction::SetTimerMinutes(
++                5 + u8::try_from(u32::from(self.drag_value(item.bounds.x, item.bounds.width, x)) * 85 / 100).unwrap_or(85),
++            )),
+             Item::Lights => {
+                 let half = item.bounds.width / 2;
+                 let (start, capability) = if x < item.bounds.x + half {
+@@ -1276,7 +1315,10 @@ impl StockBar {
+             return None;
+         }
+         Some(match item.item {
+-            Item::Apps => StockAction::ToggleApps,
++            Item::Apps => StockAction::OpenPage(Page::Tools),
++            Item::AppsLauncher => StockAction::ToggleApps,
++            Item::Timer => StockAction::TimerToggle,
++            Item::TimerChip => StockAction::OpenPage(Page::Tools),
+             Item::Close => StockAction::ClosePage,
+             Item::Lights => StockAction::OpenPage(Page::Lights),
+             Item::MediaPrevious => StockAction::MediaPrevious,
+@@ -1605,7 +1647,17 @@ impl StockBar {
+             _ => GAUGE_FILL,
+         };
+         match item.item {
+-            Item::Apps => stock_art::draw_symbol(frame, bounds, Symbol::Apps, LABEL)?,
++            Item::Apps | Item::AppsLauncher => stock_art::draw_symbol(frame, bounds, Symbol::Apps, LABEL)?,
++            Item::Timer | Item::TimerChip => {
++                let (text, color) = match levels.timer_remaining {
++                    Some(left) => (format!("{}:{:02}", left / 60, left % 60), PROGRESS_FILL),
++                    None if levels.timer_ringing && item.item == Item::Timer => ("Terminé".to_owned(), MUTED_LABEL),
++                    None if levels.timer_ringing => ("0:00".to_owned(), MUTED_LABEL),
++                    None if item.item == Item::TimerChip => (String::new(), LABEL),
++                    None => (format!("Minuteur · {} min", levels.timer_minutes), LABEL),
++                };
++                self.draw_icon_and_label(frame, bounds, Symbol::Timer, &text, color)?;
++            }
+             Item::ClipboardKey => stock_art::draw_symbol(frame, bounds, Symbol::Clipboard, LABEL)?,
+             Item::Close => stock_art::draw_symbol(frame, bounds, Symbol::Close, LABEL)?,
+             Item::Lights => {
+@@ -2701,6 +2753,7 @@ impl StockBar {
+             Page::Player => &PLAYER_PAGE,
+             Page::PlayerMenu => &PLAYER_MENU_PAGE,
+             Page::PlayerQueue => &PLAYER_QUEUE_PAGE,
++            Page::Tools => &TOOLS_PAGE,
+         };
+         slots
+             .iter()
+@@ -2740,8 +2793,9 @@ impl StockBar {
+             | Item::Mic
+             | Item::Effects
+             | Item::CallMic => self.capabilities.contains(StockCapabilities::AUDIO),
+-            Item::Apps => self.app_count > 0,
+-            Item::ClipboardKey => true,
++            Item::Apps | Item::ClipboardKey | Item::Timer => true,
++            Item::TimerChip => self.timer_on,
++            Item::AppsLauncher => self.app_count > 0,
+             Item::Close
+             | Item::SystemMeter
+             | Item::Forecast
+@@ -3030,7 +3084,7 @@ mod tests {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
+             .unwrap()
+             .with_apps(3, false);
+-        for page in [Page::Main, Page::Volume, Page::Lights, Page::System, Page::Call] {
++        for page in [Page::Main, Page::Volume, Page::Lights, Page::System, Page::Call, Page::Tools] {
+             let items = bar.with_page(page).page_items();
+             assert!(!items.is_empty());
+             let mut right = bar.escape_right();
+@@ -3042,15 +3096,39 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn tools_page_keys_open_pages_and_act() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
++            .unwrap()
++            .with_apps(3, false)
++            .with_page(Page::Tools);
++        let expected = [
++            (Item::Close, Some(StockAction::ClosePage)),
++            (Item::ClipboardKey, Some(StockAction::OpenPage(Page::Clipboard))),
++            (Item::AppsLauncher, Some(StockAction::ToggleApps)),
++            (Item::Timer, Some(StockAction::TimerToggle)),
++        ];
++        let items = bar.page_items();
++        assert_eq!(items.len(), expected.len());
++        for (item, (kind, action)) in items.iter().zip(expected) {
++            assert_eq!(item.item, kind);
++            assert_eq!(bar.action_at(at(item.bounds.x + item.bounds.width / 2), false), action);
++        }
++        let timer = items[3];
++        assert_eq!(
++            bar.drag_action_at(at(timer.bounds.x), false),
++            Some(StockAction::SetTimerMinutes(5))
++        );
++    }
++
+     #[test]
+     fn main_page_keys_open_pages_and_act() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
+             .unwrap()
+             .with_apps(3, false);
+         let expected = [
+-            (Item::Apps, Some(StockAction::ToggleApps)),
++            (Item::Apps, Some(StockAction::OpenPage(Page::Tools))),
+             (Item::Lights, Some(StockAction::OpenPage(Page::Lights))),
+-            (Item::ClipboardKey, Some(StockAction::OpenPage(Page::Clipboard))),
+             (Item::MediaPrevious, Some(StockAction::MediaPrevious)),
+             (Item::MediaPlayPause, Some(StockAction::MediaPlayPause)),
+             (Item::MediaNext, Some(StockAction::MediaNext)),
+@@ -3095,9 +3173,13 @@ mod tests {
+             open.action_at(at(more.x + more.width / 2), false),
+             Some(StockAction::OpenPage(Page::Volume))
+         );
+-        // the launcher key needs entries
++        // the main-page key opens the tools; the launcher key inside them needs entries
+         let no_apps = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
+-        assert_eq!(no_apps.action_at(at(APPS_CLOSE_X + 10), false), None);
++        assert_eq!(
++            no_apps.action_at(at(APPS_CLOSE_X + 10), false),
++            Some(StockAction::OpenPage(Page::Tools))
++        );
++        assert_eq!(no_apps.with_page(Page::Tools).action_at(at(600), false), None);
+     }
+ 
+     #[test]
+@@ -3431,7 +3513,12 @@ mod tests {
+             headset_battery: Some(64),
+             ..levels
+         };
++        let timer_running = StockLevels { timer_remaining: Some(1_134), timer_minutes: 25, ..levels };
++        let timer_idle = StockLevels { timer_minutes: 25, ..levels };
+         for (name, page, open, levels) in [
++            ("main-minuteur", Page::Main, 0, timer_running),
++            ("outils", Page::Tools, 0, timer_idle),
++            ("outils-minuteur", Page::Tools, 0, timer_running),
+             ("main", Page::Main, 0, levels),
+             ("main-lecture", Page::Main, 0, headset),
+             ("main-deploiement", Page::Main, 600, headset),
+@@ -3453,6 +3540,7 @@ mod tests {
+             let mut frame =
+                 Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
+             bar.with_page(page)
++                .with_timer(name == "main-minuteur")
+                 .with_plexamp(name.starts_with("plexamp"))
+                 .with_reading(name.starts_with("plexamp"))
+                 .with_audio_open(open)
+-- 
+2.47.3
+
+From 5e8a67fe37ccb80ae2aeb1683e915b189d855ee0 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 18:36:55 +0100
+Subject: [PATCH 06/13] =?UTF-8?q?Touch=20Bar=20:=20la=20pastille=20minuteu?=
+ =?UTF-8?q?r=20reste=20visible=20sur=20l'accueil=20(dur=C3=A9e=20r=C3=A9gl?=
+ =?UTF-8?q?=C3=A9e,=20un=20appui=20lance=20le=20minuteur),=20ouvre=20Outil?=
+ =?UTF-8?q?s=20une=20fois=20lanc=C3=A9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/stock_slice.rs | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 0bc7e26..c4477aa 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -1318,7 +1318,8 @@ impl StockBar {
+             Item::Apps => StockAction::OpenPage(Page::Tools),
+             Item::AppsLauncher => StockAction::ToggleApps,
+             Item::Timer => StockAction::TimerToggle,
+-            Item::TimerChip => StockAction::OpenPage(Page::Tools),
++            Item::TimerChip if self.timer_on => StockAction::OpenPage(Page::Tools),
++            Item::TimerChip => StockAction::TimerToggle,
+             Item::Close => StockAction::ClosePage,
+             Item::Lights => StockAction::OpenPage(Page::Lights),
+             Item::MediaPrevious => StockAction::MediaPrevious,
+@@ -1653,7 +1654,7 @@ impl StockBar {
+                     Some(left) => (format!("{}:{:02}", left / 60, left % 60), PROGRESS_FILL),
+                     None if levels.timer_ringing && item.item == Item::Timer => ("Terminé".to_owned(), MUTED_LABEL),
+                     None if levels.timer_ringing => ("0:00".to_owned(), MUTED_LABEL),
+-                    None if item.item == Item::TimerChip => (String::new(), LABEL),
++                    None if item.item == Item::TimerChip => (format!("{} min", levels.timer_minutes), LABEL),
+                     None => (format!("Minuteur · {} min", levels.timer_minutes), LABEL),
+                 };
+                 self.draw_icon_and_label(frame, bounds, Symbol::Timer, &text, color)?;
+@@ -2793,8 +2794,7 @@ impl StockBar {
+             | Item::Mic
+             | Item::Effects
+             | Item::CallMic => self.capabilities.contains(StockCapabilities::AUDIO),
+-            Item::Apps | Item::ClipboardKey | Item::Timer => true,
+-            Item::TimerChip => self.timer_on,
++            Item::Apps | Item::ClipboardKey | Item::Timer | Item::TimerChip => true,
+             Item::AppsLauncher => self.app_count > 0,
+             Item::Close
+             | Item::SystemMeter
+@@ -3129,6 +3129,7 @@ mod tests {
+         let expected = [
+             (Item::Apps, Some(StockAction::OpenPage(Page::Tools))),
+             (Item::Lights, Some(StockAction::OpenPage(Page::Lights))),
++            (Item::TimerChip, Some(StockAction::TimerToggle)),
+             (Item::MediaPrevious, Some(StockAction::MediaPrevious)),
+             (Item::MediaPlayPause, Some(StockAction::MediaPlayPause)),
+             (Item::MediaNext, Some(StockAction::MediaNext)),
+@@ -3141,6 +3142,10 @@ mod tests {
+             assert_eq!(item.item, kind);
+             assert_eq!(bar.action_at(at(item.bounds.x + item.bounds.width / 2), false), action);
+         }
++        // while the timer runs, the chip opens Tools (where it can be cancelled)
++        let running = bar.with_timer(true);
++        let chip = items.iter().find(|item| item.item == Item::TimerChip).unwrap().bounds;
++        assert_eq!(running.action_at(at(chip.x + chip.width / 2), false), Some(StockAction::OpenPage(Page::Tools)));
+         // a drag along the compact volume key sets the volume, ends included
+         let audio = items.iter().find(|item| item.item == Item::AudioKey).unwrap().bounds;
+         assert_eq!(bar.drag_action_at(at(audio.x), false), Some(StockAction::SetVolume(0)));
+-- 
+2.47.3
+
+From 2c3b34205203c5337a12a4e54d9cf2eab5391e14 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 18:38:07 +0100
+Subject: [PATCH 07/13] =?UTF-8?q?Touch=20Bar=20:=20la=20pastille=20minuteu?=
+ =?UTF-8?q?r=20de=20l'accueil=20lance=20et=20arr=C3=AAte=20le=20minuteur?=
+ =?UTF-8?q?=20(un=20appui,=20un=20autre=20appui)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/stock_slice.rs | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index c4477aa..e93911b 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -1318,7 +1318,6 @@ impl StockBar {
+             Item::Apps => StockAction::OpenPage(Page::Tools),
+             Item::AppsLauncher => StockAction::ToggleApps,
+             Item::Timer => StockAction::TimerToggle,
+-            Item::TimerChip if self.timer_on => StockAction::OpenPage(Page::Tools),
+             Item::TimerChip => StockAction::TimerToggle,
+             Item::Close => StockAction::ClosePage,
+             Item::Lights => StockAction::OpenPage(Page::Lights),
+@@ -3142,10 +3141,10 @@ mod tests {
+             assert_eq!(item.item, kind);
+             assert_eq!(bar.action_at(at(item.bounds.x + item.bounds.width / 2), false), action);
+         }
+-        // while the timer runs, the chip opens Tools (where it can be cancelled)
++        // the chip starts and stops the timer, running or not
+         let running = bar.with_timer(true);
+         let chip = items.iter().find(|item| item.item == Item::TimerChip).unwrap().bounds;
+-        assert_eq!(running.action_at(at(chip.x + chip.width / 2), false), Some(StockAction::OpenPage(Page::Tools)));
++        assert_eq!(running.action_at(at(chip.x + chip.width / 2), false), Some(StockAction::TimerToggle));
+         // a drag along the compact volume key sets the volume, ends included
+         let audio = items.iter().find(|item| item.item == Item::AudioKey).unwrap().bounds;
+         assert_eq!(bar.drag_action_at(at(audio.x), false), Some(StockAction::SetVolume(0)));
+-- 
+2.47.3
+
+From d15e4c115c110396a63e82adf93162262defffc8 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 18:46:57 +0100
+Subject: [PATCH 08/13] =?UTF-8?q?Touch=20Bar=20:=20le=20gliss=C3=A9=20de?=
+ =?UTF-8?q?=20dur=C3=A9e=20passe=20sur=20la=20pastille=20minuteur=20de=20l?=
+ =?UTF-8?q?'accueil=20;=20page=20Outils=20:=20captures=20d'=C3=A9cran=20et?=
+ =?UTF-8?q?=20enregistrement=20de=20l'=C3=A9cran=20(dur=C3=A9e=20en=20roug?=
+ =?UTF-8?q?e=20sur=20la=20touche)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 14 ++++-
+ crates/t1-touchbar/src/desktop_provider.rs | 13 +++++
+ crates/t1-touchbar/src/native_status.rs    | 15 +++++
+ crates/t1-touchbar/src/stock_slice.rs      | 67 ++++++++++++++--------
+ 4 files changed, 83 insertions(+), 26 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index d2ee267..407b5df 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -1060,6 +1060,14 @@ impl RendererSession {
+                 }
+                 Ok(())
+             }
++            StockAction::Screenshot => {
++                dispatch_desktop(provider, DesktopAction::Screenshot);
++                Ok(())
++            }
++            StockAction::ToggleRecording => {
++                dispatch_desktop(provider, DesktopAction::ToggleRecording);
++                Ok(())
++            }
+             StockAction::TimerToggle => {
+                 if self.timer_ends_at.is_some() || self.timer_ring_until.is_some() {
+                     self.timer_ends_at = None;
+@@ -1900,9 +1908,6 @@ impl RendererSession {
+             self.timer_ends_at = None;
+             self.timer_ring_until = Some(now + TIMER_RING);
+             self.touched_at = Some(now);
+-            if self.stock.page() == Page::Main {
+-                self.set_page(Page::Tools);
+-            }
+         }
+         if self.timer_ring_until.is_some_and(|until| now >= until) {
+             self.timer_ring_until = None;
+@@ -2144,6 +2149,7 @@ impl RendererSession {
+             timer_remaining: None,
+             timer_minutes: 0,
+             timer_ringing: false,
++            recording_seconds: state.recording_seconds,
+             camera_live: state.camera_live,
+             camera_blocked: state.camera_blocked,
+             power_profile: state.power_profile,
+@@ -2963,6 +2969,8 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::Player(_)
+         | StockAction::PlayerJump(_)
+         | StockAction::TimerToggle
++        | StockAction::Screenshot
++        | StockAction::ToggleRecording
+         | StockAction::SetTimerMinutes(_)
+         | StockAction::PlayerScrub(_) => return None,
+     })
+diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
+index 5c2212f..6b8efd0 100644
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -99,6 +99,8 @@ pub struct DesktopState {
+     pub camera_blocked: bool,
+     /// No way to cut the camera (no `facetime-auto`, T2): the key is only an indicator.
+     pub no_camera_switch: bool,
++    /// Screen recording in progress: seconds since it started (`t1-record`).
++    pub recording_seconds: Option<u32>,
+     /// Active `power-profiles-daemon` profile (`prof=power-saver|balanced|performance`).
+     pub power_profile: Option<crate::stock_slice::PowerProfile>,
+     /// Battery charge limit lifted (`Some(true)` = charges to 100 %); `None` when the
+@@ -177,6 +179,10 @@ pub enum DesktopAction {
+     ToggleNightLight,
+     /// Camera cut on purpose (black frames, real camera off), or back.
+     ToggleCamera,
++    /// Screenshot of the whole screen, saved in the pictures folder (`t1-screenshot`).
++    Screenshot,
++    /// Starts or stops the screen recording (`t1-record`).
++    ToggleRecording,
+     SetPowerProfile(crate::stock_slice::PowerProfile),
+     /// Charge to 100 % this time, or back to the 80 % limit.
+     ToggleFullCharge,
+@@ -598,6 +604,12 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
+         ProviderOperation::Desktop(DesktopAction::ToggleCamera) => {
+             arguments.push(OsString::from("toggle-camera"));
+         }
++        ProviderOperation::Desktop(DesktopAction::Screenshot) => {
++            arguments.push(OsString::from("screenshot"));
++        }
++        ProviderOperation::Desktop(DesktopAction::ToggleRecording) => {
++            arguments.push(OsString::from("toggle-recording"));
++        }
+         ProviderOperation::Desktop(DesktopAction::SetPowerProfile(profile)) => {
+             arguments.push(OsString::from("set-power-profile"));
+             arguments.push(OsString::from(profile.name()));
+@@ -940,6 +952,7 @@ mod tests {
+                 camera_live: false,
+                 camera_blocked: false,
+                 no_camera_switch: false,
++                recording_seconds: None,
+                 power_profile: None,
+                 full_charge: None,
+                 theme: Some(crate::stock_slice::ColorTheme::Dark),
+diff --git a/crates/t1-touchbar/src/native_status.rs b/crates/t1-touchbar/src/native_status.rs
+index c2f27e4..4ee16bc 100644
+--- a/crates/t1-touchbar/src/native_status.rs
++++ b/crates/t1-touchbar/src/native_status.rs
+@@ -167,6 +167,7 @@ impl NativeStatus {
+                 .flatten(),
+             call: audio.call,
+             camera_live: self.camera_live(),
++            recording_seconds: self.recording_seconds(),
+             camera_blocked: self
+                 .runtime
+                 .as_ref()
+@@ -221,6 +222,20 @@ impl NativeStatus {
+         read_number(std::path::Path::new("/sys/module/uvcvideo/refcnt")).is_some_and(|count| count > 0)
+     }
+ 
++    /// `t1-record` writes `<pid> <start, epoch seconds>` in `t1-record` while it
++    /// records, and removes it at the end; a dead pid means a crashed recorder.
++    fn recording_seconds(&self) -> Option<u32> {
++        let text = std::fs::read_to_string(self.runtime.as_ref()?.join("t1-record")).ok()?;
++        let mut fields = text.split_whitespace();
++        let pid: u32 = fields.next()?.parse().ok()?;
++        let start: u64 = fields.next()?.parse().ok()?;
++        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
++            return None;
++        }
++        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
++        Some(u32::try_from(now.saturating_sub(start)).unwrap_or(u32::MAX))
++    }
++
+     /// GNOME idle monitor (keyboard, pointer, keys sent by the bar): inactivity as a
+     /// panel level; `Active` when it cannot be read (Mutter missing). KDE has no idle
+     /// time on the bus (`GetSessionIdleTime` is not supported under Wayland): there,
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index e93911b..1c131ad 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -419,6 +419,8 @@ pub struct StockLevels {
+     pub timer_minutes: u8,
+     /// The timer has just ended: its key blinks.
+     pub timer_ringing: bool,
++    /// Screen recording in progress: seconds since it started.
++    pub recording_seconds: Option<u32>,
+ }
+ 
+ /// Application recognised from the stream recording the microphone.
+@@ -617,8 +619,12 @@ pub enum StockAction {
+     PlayerScrub(u16),
+     /// Starts the timer, or cancels the one running.
+     TimerToggle,
+-    /// Duration of the next timer, in minutes (drag on the timer key).
++    /// Duration of the next timer, in minutes (drag on the timer chip).
+     SetTimerMinutes(u8),
++    /// Screenshot of the whole screen (tools page).
++    Screenshot,
++    /// Starts or stops the screen recording (tools page).
++    ToggleRecording,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -662,10 +668,13 @@ enum Item {
+     ClipboardKey,
+     /// Tools page key opening the application launcher.
+     AppsLauncher,
+-    /// Main-page chip with the time left; a tap opens the tools page.
++    /// Main-page timer chip: the duration (a drag sets it, in steps of 5 minutes) or the time
++    /// left; a tap starts or cancels the timer.
+     TimerChip,
+-    /// Tools page timer: a tap starts or cancels it, a drag sets the duration.
+-    Timer,
++    /// Tools page: screenshot of the whole screen.
++    Screenshot,
++    /// Tools page: starts or stops the screen recording, shows its duration.
++    Record,
+     /// One key for both lights: a tap opens the lights page, a drag on the
+     /// left (display) or right (keyboard) half sets that level.
+     Lights,
+@@ -919,12 +928,13 @@ const CALL_PAGE: [Slot; 6] = [
+     slot(Item::VolumePill, 1_706, 464, 3),
+ ];
+ 
+-/// Clipboard, launcher and timer.
+-const TOOLS_PAGE: [Slot; 4] = [
++/// Clipboard, launcher, screenshot and screen recording.
++const TOOLS_PAGE: [Slot; 5] = [
+     slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+     slot(Item::ClipboardKey, 278, 280, 1),
+     slot(Item::AppsLauncher, 574, 280, 2),
+-    slot(Item::Timer, 870, 1_300, 3),
++    slot(Item::Screenshot, 870, 520, 3),
++    slot(Item::Record, 1_390, 780, 4),
+ ];
+ 
+ /// Width kept for the icon at the left of sliders, the meter and labelled keys.
+@@ -1275,9 +1285,9 @@ impl StockBar {
+             .find(|item| x >= item.bounds.x && x < item.bounds.x + item.bounds.width)?;
+         match item.item {
+             Item::PlayerWave => Some(StockAction::PlayerScrub(self.wave_permille(item.bounds, x))),
+-            // 5 to 90 minutes along the key
+-            Item::Timer => Some(StockAction::SetTimerMinutes(
+-                5 + u8::try_from(u32::from(self.drag_value(item.bounds.x, item.bounds.width, x)) * 85 / 100).unwrap_or(85),
++            // 5 to 90 minutes along the chip, in steps of 5
++            Item::TimerChip => Some(StockAction::SetTimerMinutes(
++                5 * (1 + u8::try_from(u32::from(self.drag_value(item.bounds.x, item.bounds.width, x)) * 17 / 100).unwrap_or(17)),
+             )),
+             Item::Lights => {
+                 let half = item.bounds.width / 2;
+@@ -1317,8 +1327,9 @@ impl StockBar {
+         Some(match item.item {
+             Item::Apps => StockAction::OpenPage(Page::Tools),
+             Item::AppsLauncher => StockAction::ToggleApps,
+-            Item::Timer => StockAction::TimerToggle,
+             Item::TimerChip => StockAction::TimerToggle,
++            Item::Screenshot => StockAction::Screenshot,
++            Item::Record => StockAction::ToggleRecording,
+             Item::Close => StockAction::ClosePage,
+             Item::Lights => StockAction::OpenPage(Page::Lights),
+             Item::MediaPrevious => StockAction::MediaPrevious,
+@@ -1648,16 +1659,24 @@ impl StockBar {
+         };
+         match item.item {
+             Item::Apps | Item::AppsLauncher => stock_art::draw_symbol(frame, bounds, Symbol::Apps, LABEL)?,
+-            Item::Timer | Item::TimerChip => {
++            Item::TimerChip => {
+                 let (text, color) = match levels.timer_remaining {
+                     Some(left) => (format!("{}:{:02}", left / 60, left % 60), PROGRESS_FILL),
+-                    None if levels.timer_ringing && item.item == Item::Timer => ("Terminé".to_owned(), MUTED_LABEL),
+                     None if levels.timer_ringing => ("0:00".to_owned(), MUTED_LABEL),
+-                    None if item.item == Item::TimerChip => (format!("{} min", levels.timer_minutes), LABEL),
+-                    None => (format!("Minuteur · {} min", levels.timer_minutes), LABEL),
++                    None => (format!("{} min", levels.timer_minutes), LABEL),
+                 };
+                 self.draw_icon_and_label(frame, bounds, Symbol::Timer, &text, color)?;
+             }
++            Item::Screenshot => {
++                self.draw_icon_and_label(frame, bounds, Symbol::Screenshot, "Capture d'écran", LABEL)?;
++            }
++            Item::Record => match levels.recording_seconds {
++                Some(seconds) => {
++                    let text = format!("Arrêter · {}:{:02}", seconds / 60, seconds % 60);
++                    self.draw_icon_and_label(frame, bounds, Symbol::Record, &text, MUTED_LABEL)?;
++                }
++                None => self.draw_icon_and_label(frame, bounds, Symbol::Record, "Enregistrer l'écran", LABEL)?,
++            },
+             Item::ClipboardKey => stock_art::draw_symbol(frame, bounds, Symbol::Clipboard, LABEL)?,
+             Item::Close => stock_art::draw_symbol(frame, bounds, Symbol::Close, LABEL)?,
+             Item::Lights => {
+@@ -2793,7 +2812,7 @@ impl StockBar {
+             | Item::Mic
+             | Item::Effects
+             | Item::CallMic => self.capabilities.contains(StockCapabilities::AUDIO),
+-            Item::Apps | Item::ClipboardKey | Item::Timer | Item::TimerChip => true,
++            Item::Apps | Item::ClipboardKey | Item::TimerChip | Item::Screenshot | Item::Record => true,
+             Item::AppsLauncher => self.app_count > 0,
+             Item::Close
+             | Item::SystemMeter
+@@ -3105,7 +3124,8 @@ mod tests {
+             (Item::Close, Some(StockAction::ClosePage)),
+             (Item::ClipboardKey, Some(StockAction::OpenPage(Page::Clipboard))),
+             (Item::AppsLauncher, Some(StockAction::ToggleApps)),
+-            (Item::Timer, Some(StockAction::TimerToggle)),
++            (Item::Screenshot, Some(StockAction::Screenshot)),
++            (Item::Record, Some(StockAction::ToggleRecording)),
+         ];
+         let items = bar.page_items();
+         assert_eq!(items.len(), expected.len());
+@@ -3113,11 +3133,6 @@ mod tests {
+             assert_eq!(item.item, kind);
+             assert_eq!(bar.action_at(at(item.bounds.x + item.bounds.width / 2), false), action);
+         }
+-        let timer = items[3];
+-        assert_eq!(
+-            bar.drag_action_at(at(timer.bounds.x), false),
+-            Some(StockAction::SetTimerMinutes(5))
+-        );
+     }
+ 
+     #[test]
+@@ -3141,6 +3156,11 @@ mod tests {
+             assert_eq!(item.item, kind);
+             assert_eq!(bar.action_at(at(item.bounds.x + item.bounds.width / 2), false), action);
+         }
++        // a drag along the chip sets the minutes, in steps of 5
++        let main = bar.page_items();
++        let chip = main.iter().find(|item| item.item == Item::TimerChip).unwrap().bounds;
++        assert_eq!(bar.drag_action_at(at(chip.x), false), Some(StockAction::SetTimerMinutes(5)));
++        assert_eq!(bar.drag_action_at(at(chip.x + chip.width - 1), false), Some(StockAction::SetTimerMinutes(90)));
+         // the chip starts and stops the timer, running or not
+         let running = bar.with_timer(true);
+         let chip = items.iter().find(|item| item.item == Item::TimerChip).unwrap().bounds;
+@@ -3522,7 +3542,8 @@ mod tests {
+         for (name, page, open, levels) in [
+             ("main-minuteur", Page::Main, 0, timer_running),
+             ("outils", Page::Tools, 0, timer_idle),
+-            ("outils-minuteur", Page::Tools, 0, timer_running),
++            ("outils-enregistrement", Page::Tools, 0, StockLevels { recording_seconds: Some(135), ..timer_idle }),
++            
+             ("main", Page::Main, 0, levels),
+             ("main-lecture", Page::Main, 0, headset),
+             ("main-deploiement", Page::Main, 600, headset),
+-- 
+2.47.3
+
+From a2bc2089332c91becb3c2ae1201d18b4cae1a712 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 18:56:51 +0100
+Subject: [PATCH 09/13] =?UTF-8?q?Touch=20Bar=20:=20page=20Syst=C3=A8me=20a?=
+ =?UTF-8?q?ll=C3=A9g=C3=A9e=20(compteur=20CPU,=20temp=C3=A9rature,=20bouto?=
+ =?UTF-8?q?n=20r=C3=A9seau,=20batterie)=20;=20pages=20Ressources=20(CPU,?=
+ =?UTF-8?q?=20RAM,=20GPU,=20VRAM)=20et=20R=C3=A9seau=20(wifi,=20IP,=20basc?=
+ =?UTF-8?q?ule=20du=20VPN=20WireGuard)=20ouvertes=20d'un=20appui?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/builtin_renderer.rs |  44 ++++++-
+ crates/t1-touchbar/src/desktop_provider.rs |  30 +++++
+ crates/t1-touchbar/src/stock_slice.rs      | 138 +++++++++++++++++++--
+ crates/t1-touchbar/src/system_info.rs      |  52 ++++++++
+ 4 files changed, 248 insertions(+), 16 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index 407b5df..6063871 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -79,6 +79,10 @@ const TOOLS_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+ const PAGE_TIMEOUT: Duration = Duration::from_secs(6);
+ /// The system monitor stays longer: it is read, not operated.
+ const SYSTEM_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
++/// Wifi, IP and VPN are re-read this often while a system page is open.
++const NET_POLL_INTERVAL: Duration = Duration::from_secs(4);
++/// A VPN switch takes a moment: the next read waits for it.
++const VPN_SWITCH_SETTLE: Duration = Duration::from_secs(3);
+ /// The launcher page goes back to the main page when no application was picked.
+ const APPS_TIMEOUT: Duration = Duration::from_secs(10);
+ /// Clipboard page opened by a text selection (or by hand) closes after this.
+@@ -462,6 +466,8 @@ struct RendererSession {
+     clipboard_copied_at: Option<Duration>,
+     /// Next Plexamp poll (`None` = now) and the moment the shown state arrived.
+     player_poll_at: Option<Duration>,
++    /// Next `net-state` read while a system page is open.
++    net_poll_at: Option<Duration>,
+     player_received_at: Duration,
+     call_shown_seconds: u32,
+     /// Main-page volume: animation start value, target and start time, last touch.
+@@ -563,6 +569,7 @@ impl RendererSession {
+             clipboard_refresh: false,
+             clipboard_copied_at: None,
+             player_poll_at: None,
++            net_poll_at: None,
+             player_received_at: Duration::ZERO,
+             call_shown_seconds: 0,
+             audio_from: 0,
+@@ -981,6 +988,7 @@ impl RendererSession {
+                 }
+                 let back = match self.stock.page() {
+                     Page::PlayerMenu | Page::PlayerQueue => Page::Player,
++                    Page::Resources | Page::Network => Page::System,
+                     _ => Page::Main,
+                 };
+                 self.set_page(back);
+@@ -1060,6 +1068,16 @@ impl RendererSession {
+                 }
+                 Ok(())
+             }
++            StockAction::ToggleVpn => {
++                if !self.system.net.vpn_name.is_empty() {
++                    // shown at once; the reads that follow confirm it
++                    self.system.net.vpn_active = !self.system.net.vpn_active;
++                    self.dirty = true;
++                    dispatch_desktop(provider, DesktopAction::ToggleVpn);
++                    self.net_poll_at = Some(self.now + VPN_SWITCH_SETTLE);
++                }
++                Ok(())
++            }
+             StockAction::Screenshot => {
+                 dispatch_desktop(provider, DesktopAction::Screenshot);
+                 Ok(())
+@@ -1412,6 +1430,7 @@ impl RendererSession {
+         self.advance_call(now);
+         self.advance_clipboard(provider);
+         self.advance_player(now, provider);
++        self.advance_net(now, provider);
+         self.advance_system(now);
+         self.advance_weather_animation(now);
+         if !self.display_off && self.input.take_long_press(now) {
+@@ -1773,6 +1792,7 @@ impl RendererSession {
+         }
+         self.page_touched_at = self.now;
+         self.system_sampled_at = None;
++        self.net_poll_at = None;
+         if page == Page::System {
+             // a fresh battery reading when the page opens
+             self.battery_sampled_at = None;
+@@ -1803,7 +1823,7 @@ impl RendererSession {
+     fn advance_page(&mut self, now: Duration) {
+         let timeout = match self.stock.page() {
+             Page::Volume | Page::Lights => Some(PAGE_TIMEOUT),
+-            Page::System => Some(SYSTEM_PAGE_TIMEOUT),
++            Page::System | Page::Resources | Page::Network => Some(SYSTEM_PAGE_TIMEOUT),
+             Page::Clipboard => Some(CLIPBOARD_PAGE_TIMEOUT),
+             Page::Player => Some(PLAYER_PAGE_TIMEOUT),
+             Page::PlayerMenu | Page::PlayerQueue => Some(CLIPBOARD_PAGE_TIMEOUT),
+@@ -1929,6 +1949,23 @@ impl RendererSession {
+         }
+     }
+ 
++    /// Reads wifi, IP and VPN while a system page is open (they feed the network key and page).
++    fn advance_net(&mut self, now: Duration, provider: Option<&DesktopProvider>) {
++        if !matches!(self.stock.page(), Page::System | Page::Network) || self.display_off || self.input.fn_pressed() {
++            return;
++        }
++        if self.net_poll_at.is_none_or(|at| now >= at) {
++            dispatch_desktop(provider, DesktopAction::NetState);
++            self.net_poll_at = Some(now + NET_POLL_INTERVAL);
++        }
++        if let Some(info) = crate::desktop_provider::take_net_info() {
++            if info != self.system.net {
++                self.system.net = info;
++                self.dirty = true;
++            }
++        }
++    }
++
+     fn call_seconds(&self, now: Duration) -> u32 {
+         self.call_started_at.map_or(0, |start| {
+             u32::try_from(now.saturating_sub(start).as_secs()).unwrap_or(u32::MAX)
+@@ -2970,6 +3007,7 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::PlayerJump(_)
+         | StockAction::TimerToggle
+         | StockAction::Screenshot
++        | StockAction::ToggleVpn
+         | StockAction::ToggleRecording
+         | StockAction::SetTimerMinutes(_)
+         | StockAction::PlayerScrub(_) => return None,
+@@ -3776,7 +3814,7 @@ mod tests {
+             .with_plexamp(true);
+         let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
+         // the meter starts at 1218 on the main bar
+-        let held = |time| input(time, false, vec![contact(1, 1_400, 30)]);
++        let held = |time| input(time, false, vec![contact(1, 1_925, 30)]);
+         interpreter.ingest(&held(1), None).expect("press");
+         assert_eq!(interpreter.pressed, Some(StockAction::OpenPage(Page::Player)));
+         assert!(!interpreter.take_long_press(Duration::from_millis(200)));
+@@ -3799,7 +3837,7 @@ mod tests {
+             .unwrap()
+             .with_agenda(true);
+         let mut interpreter = InputInterpreter::new(dimensions, stock).expect("input interpreter");
+-        let held = |time| input(time, false, vec![contact(1, 1_400, 30)]);
++        let held = |time| input(time, false, vec![contact(1, 1_925, 30)]);
+         interpreter.ingest(&held(1), None).expect("press");
+         assert_eq!(interpreter.pressed, Some(StockAction::OpenCalendar));
+         assert!(!interpreter.take_long_press(Duration::from_millis(200)));
+diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
+index 6b8efd0..0322419 100644
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -30,6 +30,8 @@ pub const CLIPBOARD_ENTRIES: usize = 20;
+ /// `plex-state`: Plexamp state lines (`t1-plexamp state`, at most 4 KiB).
+ const PLAYER_OUTPUT_LIMIT: usize = 4_096;
+ const PLAYER_DEADLINE: Duration = Duration::from_millis(2_500);
++const NET_OUTPUT_LIMIT: usize = 1_024;
++const NET_DEADLINE: Duration = Duration::from_millis(3_000);
+ const CALL_DEADLINE: Duration = Duration::from_millis(500);
+ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+ const WAIT_INTERVAL: Duration = Duration::from_millis(5);
+@@ -195,6 +197,10 @@ pub enum DesktopAction {
+     /// Reads the Plexamp state (`plex-state`); the result is published for
+     /// [`crate::player::take`].
+     PlayerState,
++    /// Reads wifi, IP and VPN (`net-state`); the result is published for [`take_net_info`].
++    NetState,
++    /// Brings the WireGuard connection up, or down when it is up (`toggle-vpn`, detached).
++    ToggleVpn,
+     /// Plexamp command (`plex-cmd`), detached by the provider.
+     PlayerCommand(crate::player::PlayerOp),
+ }
+@@ -360,6 +366,7 @@ const fn is_absolute(action: DesktopAction) -> bool {
+             | DesktopAction::SetDisplayBrightness(_)
+             | DesktopAction::SetKeyboardBacklight(_)
+             | DesktopAction::PlayerState
++            | DesktopAction::NetState
+     )
+ }
+ 
+@@ -425,6 +432,14 @@ fn provider_worker(
+                 crate::player::publish(crate::player::parse(&output, &mut covers));
+                 continue;
+             }
++            if action == DesktopAction::NetState {
++                let output = run_provider_limited(path, &["v1", "net-state"], Some(NET_OUTPUT_LIMIT), NET_DEADLINE)
++                    .unwrap_or_default();
++                if let Ok(mut slot) = NET.lock() {
++                    *slot = Some(crate::system_info::parse_net_info(&output));
++                }
++                continue;
++            }
+             if action == DesktopAction::ListClipboard {
+                 publish_clipboard(query_clipboard(path).unwrap_or_default());
+                 continue;
+@@ -474,6 +489,15 @@ fn report_availability(previous: &mut Option<bool>, current: bool) {
+     *previous = Some(current);
+ }
+ 
++/// Wifi, IP and VPN read by the provider worker (`net-state`), until taken.
++static NET: Mutex<Option<crate::system_info::NetInfo>> = Mutex::new(None);
++
++/// The latest `net-state` answer, if a new one arrived since the last call.
++#[must_use]
++pub fn take_net_info() -> Option<crate::system_info::NetInfo> {
++    NET.lock().ok().and_then(|mut slot| slot.take())
++}
++
+ /// Clipboard history read by the provider worker (text cannot cross in the
+ /// `Copy` desktop state); newest first.
+ static CLIPBOARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+@@ -631,6 +655,12 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
+         ProviderOperation::Desktop(DesktopAction::PlayerState) => {
+             arguments.push(OsString::from("plex-state"));
+         }
++        ProviderOperation::Desktop(DesktopAction::NetState) => {
++            arguments.push(OsString::from("net-state"));
++        }
++        ProviderOperation::Desktop(DesktopAction::ToggleVpn) => {
++            arguments.push(OsString::from("toggle-vpn"));
++        }
+         ProviderOperation::Desktop(DesktopAction::PlayerCommand(op)) => {
+             let (name, argument) = op.arguments();
+             arguments.push(OsString::from("plex-cmd"));
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 1c131ad..c8b0aa7 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -558,8 +558,12 @@ pub enum Page {
+     PlayerMenu,
+     /// The next tracks of the Plexamp queue; a touch plays one.
+     PlayerQueue,
+-    /// Tools: clipboard, launcher, timer.
++    /// Tools: clipboard, launcher, screenshot, screen recording.
+     Tools,
++    /// CPU, memory, GPU and VRAM on one band (a touch on the CPU meter of the system page).
++    Resources,
++    /// Wifi, IP address and VPN switch (a touch on the network key of the system page).
++    Network,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -625,6 +629,8 @@ pub enum StockAction {
+     Screenshot,
+     /// Starts or stops the screen recording (tools page).
+     ToggleRecording,
++    /// Brings the VPN up or down (network page).
++    ToggleVpn,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -705,7 +711,14 @@ enum Item {
+     Vram,
+     BatteryInfo,
+     Gpu,
++    /// System page key: throughput, `VPN` when connected; a touch opens the network page.
+     Network,
++    /// Network page: wifi name and signal.
++    NetWifi,
++    /// Network page: IPv4 address.
++    NetIp,
++    /// Network page: the WireGuard connection; a touch switches it.
++    NetVpn,
+     Profile(PowerProfile),
+     FullCharge,
+     Theme(ColorTheme),
+@@ -902,14 +915,26 @@ const LIGHTS_PAGE: [Slot; 6] = [
+ 
+ /// System readings; the battery, at the right end, unfolds the power profiles
+ /// to its left like the main-page volume (see `system_slots`).
+-const SYSTEM_PAGE: [Slot; 7] = [
++const SYSTEM_PAGE: [Slot; 4] = [
+     slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+     slot(Item::CpuGraph, 278, 362, 1),
+-    slot(Item::Thermal, 656, 230, 2),
+-    slot(Item::Memory, 902, 210, 3),
+-    slot(Item::Network, 1_128, 270, 4),
+-    slot(Item::Vram, 1_414, 214, 5),
+-    slot(Item::Gpu, 1_644, 280, 6),
++    slot(Item::Thermal, 656, 330, 2),
++    slot(Item::Network, 1_002, 908, 3),
++];
++/// CPU, memory, GPU and VRAM side by side.
++const RESOURCES_PAGE: [Slot; 5] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::CpuGraph, 278, 560, 1),
++    slot(Item::Memory, 854, 360, 2),
++    slot(Item::Gpu, 1_230, 480, 3),
++    slot(Item::Vram, 1_726, 444, 4),
++];
++/// Wifi, IP address and VPN switch.
++const NETWORK_PAGE: [Slot; 4] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::NetWifi, 278, 640, 1),
++    slot(Item::NetIp, 934, 420, 2),
++    slot(Item::NetVpn, 1_370, 800, 3),
+ ];
+ /// Compact battery reading, at the right end of the system page.
+ const BATTERY_X: u32 = 1_940;
+@@ -1380,13 +1405,17 @@ impl StockBar {
+             Item::PlayerQueueKey => StockAction::OpenPage(Page::PlayerQueue),
+             Item::PlayerRadio => StockAction::Player(PlayerOp::Radio),
+             Item::QueueEntry(index) => StockAction::PlayerJump(index),
++            Item::CpuGraph if self.page == Page::System => StockAction::OpenPage(Page::Resources),
++            Item::Network => StockAction::OpenPage(Page::Network),
++            Item::NetVpn => StockAction::ToggleVpn,
+             Item::CpuGraph
+             | Item::Thermal
+             | Item::Memory
+             | Item::Vram
+             | Item::BatteryInfo
+             | Item::Gpu
+-            | Item::Network
++            | Item::NetWifi
++            | Item::NetIp
+             | Item::CallInfo => {
+                 return None;
+             }
+@@ -1996,7 +2025,41 @@ impl StockBar {
+                     || "↓ – · ↑ –".to_owned(),
+                     |(received, sent)| format!("↓ {} · ↑ {}", rate_text(received), rate_text(sent)),
+                 );
+-                stock_art::draw_text(frame, bounds, &text, LABEL, Align::Center)?;
++                if system.net.vpn_active {
++                    let tag = self.scaled_x(150).min(bounds.width);
++                    let rest = Rectangle { width: bounds.width - tag, ..bounds };
++                    let vpn = Rectangle { x: bounds.x + bounds.width - tag, width: tag, ..bounds };
++                    stock_art::draw_text(frame, rest, &text, LABEL, Align::Center)?;
++                    stock_art::draw_text(frame, vpn, "VPN", PROGRESS_FILL, Align::Center)?;
++                } else {
++                    stock_art::draw_text(frame, bounds, &text, LABEL, Align::Center)?;
++                }
++            }
++            Item::NetWifi => {
++                let net = &system.net;
++                let text = match (net.ssid.is_empty(), net.ip.is_empty(), net.signal) {
++                    (false, _, Some(signal)) => format!("{} · {signal} %", net.ssid),
++                    (false, _, None) => net.ssid.clone(),
++                    (true, false, _) => "Filaire".to_owned(),
++                    (true, true, _) => "Hors ligne".to_owned(),
++                };
++                let color = if net.ssid.is_empty() && net.ip.is_empty() { MUTED_LABEL } else { LABEL };
++                stock_art::draw_text(frame, bounds, &text, color, Align::Center)?;
++            }
++            Item::NetIp => {
++                let ip = &system.net.ip;
++                stock_art::draw_text(frame, bounds, if ip.is_empty() { "–" } else { ip }, LABEL, Align::Center)?;
++            }
++            Item::NetVpn => {
++                let net = &system.net;
++                let (text, color) = if net.vpn_name.is_empty() {
++                    ("VPN · aucun".to_owned(), DIM_LABEL)
++                } else if net.vpn_active {
++                    (format!("VPN {} · connecté", net.vpn_name), PROGRESS_FILL)
++                } else {
++                    (format!("VPN {} · coupé", net.vpn_name), LABEL)
++                };
++                stock_art::draw_text(frame, bounds, &text, color, Align::Center)?;
+             }
+             Item::Gpu => {
+                 let text = gpu_text(system);
+@@ -2773,6 +2836,8 @@ impl StockBar {
+             Page::PlayerMenu => &PLAYER_MENU_PAGE,
+             Page::PlayerQueue => &PLAYER_QUEUE_PAGE,
+             Page::Tools => &TOOLS_PAGE,
++            Page::Resources => &RESOURCES_PAGE,
++            Page::Network => &NETWORK_PAGE,
+         };
+         slots
+             .iter()
+@@ -2824,6 +2889,9 @@ impl StockBar {
+             | Item::BatteryInfo
+             | Item::Gpu
+             | Item::Network
++            | Item::NetWifi
++            | Item::NetIp
++            | Item::NetVpn
+             | Item::Profile(_)
+             | Item::FullCharge
+             | Item::Theme(_)
+@@ -3102,7 +3170,16 @@ mod tests {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all())
+             .unwrap()
+             .with_apps(3, false);
+-        for page in [Page::Main, Page::Volume, Page::Lights, Page::System, Page::Call, Page::Tools] {
++        for page in [
++            Page::Main,
++            Page::Volume,
++            Page::Lights,
++            Page::System,
++            Page::Call,
++            Page::Tools,
++            Page::Resources,
++            Page::Network,
++        ] {
+             let items = bar.with_page(page).page_items();
+             assert!(!items.is_empty());
+             let mut right = bar.escape_right();
+@@ -3272,6 +3349,32 @@ mod tests {
+         assert_eq!(ColorTheme::from_name("sepia"), None);
+     }
+ 
++    #[test]
++    fn system_graph_and_network_key_open_the_resources_and_network_pages() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
++        let centre = |bar: StockBar, kind: Item| {
++            let item = bar.page_items().into_iter().find(|item| item.item == kind).unwrap();
++            bar.action_at(at(item.bounds.x + item.bounds.width / 2), false)
++        };
++        let system = bar.with_page(Page::System);
++        assert_eq!(centre(system, Item::CpuGraph), Some(StockAction::OpenPage(Page::Resources)));
++        assert_eq!(centre(system, Item::Network), Some(StockAction::OpenPage(Page::Network)));
++        assert_eq!(centre(system, Item::Thermal), None);
++        // the band: CPU, memory, GPU and VRAM only read, the close key goes back
++        let resources = bar.with_page(Page::Resources);
++        let kinds: Vec<Item> = resources.page_items().iter().map(|item| item.item).collect();
++        assert_eq!(kinds, [Item::Close, Item::CpuGraph, Item::Memory, Item::Gpu, Item::Vram]);
++        for kind in [Item::CpuGraph, Item::Memory, Item::Gpu, Item::Vram] {
++            assert_eq!(centre(resources, kind), None);
++        }
++        assert_eq!(centre(resources, Item::Close), Some(StockAction::ClosePage));
++        // network page: wifi and IP read, the VPN key switches
++        let network = bar.with_page(Page::Network);
++        assert_eq!(centre(network, Item::NetWifi), None);
++        assert_eq!(centre(network, Item::NetIp), None);
++        assert_eq!(centre(network, Item::NetVpn), Some(StockAction::ToggleVpn));
++    }
++
+     #[test]
+     fn system_battery_unfolds_the_power_profiles_in_place() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
+@@ -3284,7 +3387,7 @@ mod tests {
+         let items = system.page_items();
+         assert_eq!(items.last().unwrap().item, Item::BatteryInfo);
+         assert_eq!(centre(system, Item::BatteryInfo), Some(StockAction::TogglePower));
+-        assert_eq!(centre(system, Item::Gpu), None);
++        assert_eq!(centre(system, Item::Thermal), None);
+         assert!(items.iter().all(|item| !matches!(item.item, Item::Profile(_))));
+         // unfolded: CPU graph kept, readings covered, profiles then the battery
+         let open = system.with_audio_open(AUDIO_OPEN);
+@@ -3361,10 +3464,10 @@ mod tests {
+             lights.drag_action_at(at(items[4].bounds.x + 200), false),
+             Some(StockAction::SetKeyboardBacklight(_))
+         ));
+-        // the system page only shows readings
++        // on the system page, the CPU meter opens the resources band and the network key the network page
+         let system = bar.unwrap().with_page(Page::System);
+         let graph = system.page_items()[1].bounds;
+-        assert_eq!(system.action_at(at(graph.x + 50), false), None);
++        assert_eq!(system.action_at(at(graph.x + 50), false), Some(StockAction::OpenPage(Page::Resources)));
+         // the launcher page needs entries
+         assert_eq!(bar.unwrap().with_page(Page::Apps).page(), Page::Main);
+     }
+@@ -3489,6 +3592,13 @@ mod tests {
+             system.cpu_history.push_back(wave);
+         }
+         system.temperature_c = Some(54);
++        system.net = crate::system_info::NetInfo {
++            ssid: "Freebox-A10C64-2.4".to_owned(),
++            signal: Some(74),
++            ip: "192.168.1.155".to_owned(),
++            vpn_name: "wg-wag1".to_owned(),
++            vpn_active: true,
++        };
+         system.fan_rpm = Some(2_160);
+         system.memory_mib = Some((5_222, 15_680));
+         system.vram_mib = Some((1_434, 4_096));
+@@ -3552,6 +3662,8 @@ mod tests {
+             ("volume-casque", Page::Volume, 0, headset),
+             ("lights", Page::Lights, 0, levels),
+             ("system", Page::System, 0, levels),
++            ("ressources", Page::Resources, 0, levels),
++            ("reseau", Page::Network, 0, levels),
+             ("system-modes", Page::System, AUDIO_OPEN, levels),
+             ("call", Page::Call, 0, levels),
+             ("historique", Page::Clipboard, 0, levels),
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index 366d260..f1f604d 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -20,6 +20,34 @@ pub struct Battery {
+     pub on_battery: bool,
+ }
+ 
++/// Connection details read on demand by the provider (`net-state`): shown on the network page.
++#[derive(Clone, Debug, Default, Eq, PartialEq)]
++pub struct NetInfo {
++    /// Wifi network name; empty when not on wifi.
++    pub ssid: String,
++    /// Wifi signal in percent.
++    pub signal: Option<u8>,
++    /// IPv4 address of the connected wifi or wired interface (no mask); empty when offline.
++    pub ip: String,
++    /// WireGuard connection (the active one, else the last used); empty when none is defined.
++    pub vpn_name: String,
++    pub vpn_active: bool,
++}
++
++/// One line, tab separated: `ssid  signal  ip  vpn name  vpn 0|1` (`provider net-state`).
++#[must_use]
++pub fn parse_net_info(output: &[u8]) -> NetInfo {
++    let text = String::from_utf8_lossy(output);
++    let mut fields = text.lines().next().unwrap_or("").split('\t');
++    let mut next = || fields.next().unwrap_or("").trim().to_owned();
++    let ssid = next();
++    let signal = next().parse().ok();
++    let ip = next();
++    let vpn_name = next();
++    let vpn_active = next() == "1";
++    NetInfo { ssid, signal, ip, vpn_name, vpn_active }
++}
++
+ /// Latest readings; fields are `None` when the source is missing or unreadable.
+ #[derive(Clone, Debug, Default, Eq, PartialEq)]
+ pub struct SystemInfo {
+@@ -46,6 +74,8 @@ pub struct SystemInfo {
+     pub now_playing: Option<String>,
+     /// Clipboard history, newest first (provider `clip-list`), filled by the renderer.
+     pub clipboard: Vec<String>,
++    /// Wifi, IP and VPN (provider `net-state`), filled by the renderer on the system pages.
++    pub net: NetInfo,
+     /// Plexamp state (provider `plex-state`), filled by the renderer on the player pages.
+     pub player: crate::player::PlayerInfo,
+     /// Track position shown, interpolated by the renderer between two polls (ms).
+@@ -338,6 +368,28 @@ fn parse_meminfo(text: &str) -> Option<(u32, u32)> {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn net_info_is_read_from_one_tab_separated_line() {
++        let info = parse_net_info("Maison\t74\t192.168.1.155\twg-test\t1\n".as_bytes());
++        assert_eq!(
++            info,
++            NetInfo {
++                ssid: "Maison".to_owned(),
++                signal: Some(74),
++                ip: "192.168.1.155".to_owned(),
++                vpn_name: "wg-test".to_owned(),
++                vpn_active: true,
++            }
++        );
++        // wired, no VPN defined: empty fields stay empty
++        let wired = parse_net_info(b"\t\t10.0.0.5\t\t\n");
++        assert_eq!(wired.ssid, "");
++        assert_eq!(wired.signal, None);
++        assert_eq!(wired.ip, "10.0.0.5");
++        assert!(wired.vpn_name.is_empty() && !wired.vpn_active);
++        assert_eq!(parse_net_info(b""), NetInfo::default());
++    }
++
+     use super::*;
+ 
+     #[test]
+-- 
+2.47.3
+
+From 11654866bad9b3d27833792a5a7d0349b60aecc1 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 19:02:04 +0100
+Subject: [PATCH 10/13] =?UTF-8?q?Page=20Ressources=20:=20plus=20de=20croix?=
+ =?UTF-8?q?,=20le=20graphe=20CPU=20revient=20en=20arri=C3=A8re?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/stock_slice.rs | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index c8b0aa7..d6390dc 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -922,9 +922,8 @@ const SYSTEM_PAGE: [Slot; 4] = [
+     slot(Item::Network, 1_002, 908, 3),
+ ];
+ /// CPU, memory, GPU and VRAM side by side.
+-const RESOURCES_PAGE: [Slot; 5] = [
+-    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+-    slot(Item::CpuGraph, 278, 560, 1),
++const RESOURCES_PAGE: [Slot; 4] = [
++    slot(Item::CpuGraph, APPS_CLOSE_X, 668, 1),
+     slot(Item::Memory, 854, 360, 2),
+     slot(Item::Gpu, 1_230, 480, 3),
+     slot(Item::Vram, 1_726, 444, 4),
+@@ -1406,6 +1405,7 @@ impl StockBar {
+             Item::PlayerRadio => StockAction::Player(PlayerOp::Radio),
+             Item::QueueEntry(index) => StockAction::PlayerJump(index),
+             Item::CpuGraph if self.page == Page::System => StockAction::OpenPage(Page::Resources),
++            Item::CpuGraph if self.page == Page::Resources => StockAction::ClosePage,
+             Item::Network => StockAction::OpenPage(Page::Network),
+             Item::NetVpn => StockAction::ToggleVpn,
+             Item::CpuGraph
+@@ -3360,14 +3360,14 @@ mod tests {
+         assert_eq!(centre(system, Item::CpuGraph), Some(StockAction::OpenPage(Page::Resources)));
+         assert_eq!(centre(system, Item::Network), Some(StockAction::OpenPage(Page::Network)));
+         assert_eq!(centre(system, Item::Thermal), None);
+-        // the band: CPU, memory, GPU and VRAM only read, the close key goes back
++        // the band: memory, GPU and VRAM only read, the CPU graph (same icon) goes back
+         let resources = bar.with_page(Page::Resources);
+         let kinds: Vec<Item> = resources.page_items().iter().map(|item| item.item).collect();
+-        assert_eq!(kinds, [Item::Close, Item::CpuGraph, Item::Memory, Item::Gpu, Item::Vram]);
+-        for kind in [Item::CpuGraph, Item::Memory, Item::Gpu, Item::Vram] {
++        assert_eq!(kinds, [Item::CpuGraph, Item::Memory, Item::Gpu, Item::Vram]);
++        for kind in [Item::Memory, Item::Gpu, Item::Vram] {
+             assert_eq!(centre(resources, kind), None);
+         }
+-        assert_eq!(centre(resources, Item::Close), Some(StockAction::ClosePage));
++        assert_eq!(centre(resources, Item::CpuGraph), Some(StockAction::ClosePage));
+         // network page: wifi and IP read, the VPN key switches
+         let network = bar.with_page(Page::Network);
+         assert_eq!(centre(network, Item::NetWifi), None);
+-- 
+2.47.3
+
+From a621dfed8a8e3580c15fc1e595f5740e5c409287 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 19:05:49 +0100
+Subject: [PATCH 11/13] =?UTF-8?q?Page=20Syst=C3=A8me=20:=20onde=20du=20d?=
+ =?UTF-8?q?=C3=A9bit=20r=C3=A9seau=20(r=C3=A9ception/envoi,=2048=20s)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/t1-touchbar/src/stock_slice.rs | 74 ++++++++++++++++++++++++---
+ crates/t1-touchbar/src/system_info.rs |  8 +++
+ 2 files changed, 76 insertions(+), 6 deletions(-)
+
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index d6390dc..89ede8a 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -2025,14 +2025,24 @@ impl StockBar {
+                     || "↓ – · ↑ –".to_owned(),
+                     |(received, sent)| format!("↓ {} · ↑ {}", rate_text(received), rate_text(sent)),
+                 );
+-                if system.net.vpn_active {
+-                    let tag = self.scaled_x(150).min(bounds.width);
+-                    let rest = Rectangle { width: bounds.width - tag, ..bounds };
++                let tag = if system.net.vpn_active { self.scaled_x(150).min(bounds.width) } else { 0 };
++                let text_width = self.scaled_x(400).min(bounds.width);
++                let graph_left = self.scaled_x(20);
++                let graph = Rectangle {
++                    x: bounds.x + graph_left,
++                    width: bounds.width.saturating_sub(graph_left + text_width + tag).max(1),
++                    ..bounds
++                };
++                self.draw_net_history(frame, graph, system)?;
++                let text_zone = Rectangle {
++                    x: bounds.x + bounds.width - tag - text_width,
++                    width: text_width,
++                    ..bounds
++                };
++                stock_art::draw_text(frame, text_zone, &text, LABEL, Align::Center)?;
++                if tag > 0 {
+                     let vpn = Rectangle { x: bounds.x + bounds.width - tag, width: tag, ..bounds };
+-                    stock_art::draw_text(frame, rest, &text, LABEL, Align::Center)?;
+                     stock_art::draw_text(frame, vpn, "VPN", PROGRESS_FILL, Align::Center)?;
+-                } else {
+-                    stock_art::draw_text(frame, bounds, &text, LABEL, Align::Center)?;
+                 }
+             }
+             Item::NetWifi => {
+@@ -2509,6 +2519,55 @@ impl StockBar {
+         Ok(())
+     }
+ 
++    /// Network throughput wave: received bars (green) with the sent ones
++    /// (orange) beside them, square-root scaled against the busiest second of
++    /// the window (at least 100 ko/s, so idle noise stays low).
++    fn draw_net_history(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        area: Rectangle,
++        system: &SystemInfo,
++    ) -> Result<(), StockSliceError> {
++        let top = self.scaled_y(12);
++        let height = self.scaled_y(36).max(1);
++        let slot = (area.width / u32::try_from(HISTORY).unwrap_or(1)).max(2);
++        let half = (slot / 2).max(1);
++        let right = area.x + area.width;
++        let peak = system
++            .net_history
++            .iter()
++            .flat_map(|(received, sent)| [*received, *sent])
++            .max()
++            .unwrap_or(0)
++            .max(100_000);
++        let scaled = |value: u64| -> u32 {
++            let ratio = u32::try_from(value * 1_000_000 / peak).unwrap_or(1_000_000).min(1_000_000);
++            (height * ratio.isqrt() / 1_000).max(1)
++        };
++        for (age, (received, sent)) in system.net_history.iter().rev().enumerate() {
++            let offset = slot * (u32::try_from(age).unwrap_or(u32::MAX) + 1);
++            if offset > area.width {
++                break;
++            }
++            for (value, color, x) in [
++                (*received, PROGRESS_FILL, right - offset),
++                (*sent, LOUD_GAUGE_FILL, right - offset + half),
++            ] {
++                let bar_height = scaled(value);
++                frame.fill_rectangle(
++                    Rectangle {
++                        x,
++                        y: area.y + top + height - bar_height,
++                        width: half.saturating_sub(u32::from(slot > 3)).max(1),
++                        height: bar_height,
++                    },
++                    color,
++                )?;
++            }
++        }
++        Ok(())
++    }
++
+     /// Launcher page: one capsule, a separated slot per configured application.
+     fn render_apps(
+         self,
+@@ -3613,6 +3672,9 @@ mod tests {
+         system.gpu_temperature_c = Some(64);
+         system.gpu_busy_percent = Some(81);
+         system.network_bytes_per_second = Some((12_345_678, 345_000));
++        system.net_history = (0..48_u64)
++            .map(|i| (((i * 37) % 11 + 1) * 1_100_000 * (i % 7 + 1) / 4, (i % 5) * 90_000 + 20_000))
++            .collect();
+         system.now_playing = Some("Bohemian Rhapsody — Queen (Remastered 2011, version longue)".to_owned());
+         system.clipboard = vec![
+             "ssh benoit@192.168.0.223 journalctl -k -b".to_owned(),
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index f1f604d..3c79171 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -70,6 +70,8 @@ pub struct SystemInfo {
+     pub vram_mib: Option<(u32, u32)>,
+     /// Network throughput of the physical interfaces in bytes per second (received, sent).
+     pub network_bytes_per_second: Option<(u64, u64)>,
++    /// The last `HISTORY` throughput readings (received, sent), oldest first.
++    pub net_history: VecDeque<(u64, u64)>,
+     /// « Title — Artist » of the playing track (MPRIS), filled by the renderer.
+     pub now_playing: Option<String>,
+     /// Clipboard history, newest first (provider `clip-list`), filled by the renderer.
+@@ -264,6 +266,12 @@ impl SystemSampler {
+             Some((rate(received, previous_received), rate(sent, previous_sent)))
+         });
+         self.previous_network = Some((received, sent, now));
++        if let Some(rate) = info.network_bytes_per_second {
++            if info.net_history.len() == HISTORY {
++                info.net_history.pop_front();
++            }
++            info.net_history.push_back(rate);
++        }
+     }
+ }
+ 
+-- 
+2.47.3
+
+From a49d20b2d452c2df711acfbc853bd0e12aa07513 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 19:09:38 +0100
+Subject: [PATCH 12/13] Notifications : bandeau sur la page principale (ouvre
+ l'application, croix pour fermer)
+
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 63 ++++++++++++++++
+ crates/t1-touchbar/src/desktop_provider.rs |  5 ++
+ crates/t1-touchbar/src/lib.rs              |  1 +
+ crates/t1-touchbar/src/notification.rs     | 85 +++++++++++++++++++++
+ crates/t1-touchbar/src/stock_slice.rs      | 86 ++++++++++++++++++++++
+ crates/t1-touchbar/src/system_info.rs      |  2 +
+ 6 files changed, 242 insertions(+)
+ create mode 100644 crates/t1-touchbar/src/notification.rs
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index 6063871..9dfb90f 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -81,6 +81,9 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(6);
+ const SYSTEM_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+ /// Wifi, IP and VPN are re-read this often while a system page is open.
+ const NET_POLL_INTERVAL: Duration = Duration::from_secs(4);
++/// The notification file is read twice a second; a banner stays up for six seconds.
++const NOTIFICATION_POLL: Duration = Duration::from_millis(500);
++const NOTIFICATION_SHOWN: Duration = Duration::from_secs(6);
+ /// A VPN switch takes a moment: the next read waits for it.
+ const VPN_SWITCH_SETTLE: Duration = Duration::from_secs(3);
+ /// The launcher page goes back to the main page when no application was picked.
+@@ -468,6 +471,12 @@ struct RendererSession {
+     player_poll_at: Option<Duration>,
+     /// Next `net-state` read while a system page is open.
+     net_poll_at: Option<Duration>,
++    /// Latest notification read, the sequence number already shown (or skipped at
++    /// start-up) and when its banner ends.
++    notification: Option<crate::notification::Notification>,
++    notification_seen: Option<u64>,
++    notification_until: Option<Duration>,
++    notification_poll_at: Option<Duration>,
+     player_received_at: Duration,
+     call_shown_seconds: u32,
+     /// Main-page volume: animation start value, target and start time, last touch.
+@@ -570,6 +579,10 @@ impl RendererSession {
+             clipboard_copied_at: None,
+             player_poll_at: None,
+             net_poll_at: None,
++            notification: None,
++            notification_seen: None,
++            notification_until: None,
++            notification_poll_at: None,
+             player_received_at: Duration::ZERO,
+             call_shown_seconds: 0,
+             audio_from: 0,
+@@ -1082,6 +1095,15 @@ impl RendererSession {
+                 dispatch_desktop(provider, DesktopAction::Screenshot);
+                 Ok(())
+             }
++            StockAction::NotificationOpen => {
++                dispatch_desktop(provider, DesktopAction::OpenNotification);
++                self.hide_notification();
++                Ok(())
++            }
++            StockAction::NotificationDismiss => {
++                self.hide_notification();
++                Ok(())
++            }
+             StockAction::ToggleRecording => {
+                 dispatch_desktop(provider, DesktopAction::ToggleRecording);
+                 Ok(())
+@@ -1431,6 +1453,7 @@ impl RendererSession {
+         self.advance_clipboard(provider);
+         self.advance_player(now, provider);
+         self.advance_net(now, provider);
++        self.advance_notification(now);
+         self.advance_system(now);
+         self.advance_weather_animation(now);
+         if !self.display_off && self.input.take_long_press(now) {
+@@ -1966,6 +1989,43 @@ impl RendererSession {
+         }
+     }
+ 
++    /// Shows a notification the watcher wrote as a banner on the main page: the file
++    /// present at start-up is skipped, a later one wakes the bar for a few seconds.
++    fn advance_notification(&mut self, now: Duration) {
++        if self.notification_poll_at.is_none_or(|at| now >= at) {
++            self.notification_poll_at = Some(now + NOTIFICATION_POLL);
++            let latest = std::env::var_os("XDG_RUNTIME_DIR")
++                .and_then(|dir| crate::notification::Notification::read(std::path::Path::new(&dir)));
++            match (self.notification_seen, latest) {
++                (None, latest) => self.notification_seen = Some(latest.map_or(0, |note| note.seq)),
++                (Some(seen), Some(note)) if note.seq > seen => {
++                    self.notification_seen = Some(note.seq);
++                    self.system.banner = Some(note.banner_text());
++                    self.notification = Some(note);
++                    self.notification_until = Some(now + NOTIFICATION_SHOWN);
++                    self.touched_at = Some(now);
++                    self.dirty = true;
++                }
++                _ => {}
++            }
++        }
++        if self.notification_until.is_some_and(|until| now >= until) {
++            self.hide_notification();
++        }
++        let stock = self.stock.with_banner(self.notification_until.is_some());
++        if stock != self.stock && self.input.is_idle() {
++            self.stock = stock;
++            self.input.set_stock(stock);
++            self.dirty = true;
++        }
++    }
++
++    fn hide_notification(&mut self) {
++        self.notification_until = None;
++        self.system.banner = None;
++        self.dirty = true;
++    }
++
+     fn call_seconds(&self, now: Duration) -> u32 {
+         self.call_started_at.map_or(0, |start| {
+             u32::try_from(now.saturating_sub(start).as_secs()).unwrap_or(u32::MAX)
+@@ -2136,6 +2196,7 @@ impl RendererSession {
+         .with_page(self.stock.page())
+         .with_call(self.levels.call.is_some())
+         .with_timer(self.timer_ends_at.is_some() || self.timer_ring_until.is_some())
++        .with_banner(self.notification_until.is_some())
+         .with_audio_open(self.stock.audio_open())
+         // kept across a rebuild (a player appearing): no media keys flash meanwhile
+         .with_reading(self.stock.reading())
+@@ -3007,6 +3068,8 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::PlayerJump(_)
+         | StockAction::TimerToggle
+         | StockAction::Screenshot
++        | StockAction::NotificationOpen
++        | StockAction::NotificationDismiss
+         | StockAction::ToggleVpn
+         | StockAction::ToggleRecording
+         | StockAction::SetTimerMinutes(_)
+diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
+index 0322419..5a6bbc6 100644
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -199,6 +199,8 @@ pub enum DesktopAction {
+     PlayerState,
+     /// Reads wifi, IP and VPN (`net-state`); the result is published for [`take_net_info`].
+     NetState,
++    /// Opens the application that sent the notification on the banner (`open-notification`, detached).
++    OpenNotification,
+     /// Brings the WireGuard connection up, or down when it is up (`toggle-vpn`, detached).
+     ToggleVpn,
+     /// Plexamp command (`plex-cmd`), detached by the provider.
+@@ -658,6 +660,9 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
+         ProviderOperation::Desktop(DesktopAction::NetState) => {
+             arguments.push(OsString::from("net-state"));
+         }
++        ProviderOperation::Desktop(DesktopAction::OpenNotification) => {
++            arguments.push(OsString::from("open-notification"));
++        }
+         ProviderOperation::Desktop(DesktopAction::ToggleVpn) => {
+             arguments.push(OsString::from("toggle-vpn"));
+         }
+diff --git a/crates/t1-touchbar/src/lib.rs b/crates/t1-touchbar/src/lib.rs
+index 65668a1..17a5c44 100644
+--- a/crates/t1-touchbar/src/lib.rs
++++ b/crates/t1-touchbar/src/lib.rs
+@@ -16,4 +16,5 @@ mod stock_labels;
+ pub mod stock_slice;
+ pub mod system_info;
+ pub mod native_status;
++pub mod notification;
+ pub mod touch_id_overlay;
+diff --git a/crates/t1-touchbar/src/notification.rs b/crates/t1-touchbar/src/notification.rs
+new file mode 100644
+index 0000000..d8438f1
+--- /dev/null
++++ b/crates/t1-touchbar/src/notification.rs
+@@ -0,0 +1,85 @@
++//! Desktop notifications seen by `t1-notify-watch` (a D-Bus monitor of the session
++//! bus): it keeps the latest one in `$XDG_RUNTIME_DIR/t1-notification`, one line
++//! `<ms>\t<app>\t<title>\t<body>\t<desktop-entry>`, and the bar shows it as a banner.
++
++use std::path::Path;
++
++/// One notification: `seq` is the emission time in milliseconds, it tells a new one apart.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct Notification {
++    pub seq: u64,
++    pub app: String,
++    pub summary: String,
++    pub body: String,
++    /// Desktop entry of the sender (what `open-notification` launches), may be empty.
++    pub entry: String,
++}
++
++impl Notification {
++    /// Parses the file content; `None` when it is empty or not made of the five fields.
++    #[must_use]
++    pub fn parse(text: &str) -> Option<Self> {
++        let mut fields = text.trim_end_matches('\n').split('\t');
++        let seq = fields.next()?.parse().ok()?;
++        let app = fields.next()?.to_owned();
++        let summary = fields.next()?.to_owned();
++        let body = fields.next()?.to_owned();
++        let entry = fields.next()?.to_owned();
++        if summary.is_empty() && body.is_empty() {
++            return None;
++        }
++        Some(Self { seq, app, summary, body, entry })
++    }
++
++    /// The latest notification written in `runtime`, if any.
++    #[must_use]
++    pub fn read(runtime: &Path) -> Option<Self> {
++        Self::parse(&std::fs::read_to_string(runtime.join("t1-notification")).ok()?)
++    }
++
++    /// « app · title — body », the single line of the banner.
++    #[must_use]
++    pub fn banner_text(&self) -> String {
++        let mut text = String::new();
++        if !self.app.is_empty() {
++            text.push_str(&self.app);
++            text.push_str(" · ");
++        }
++        text.push_str(&self.summary);
++        if !self.body.is_empty() {
++            if !self.summary.is_empty() {
++                text.push_str(" — ");
++            }
++            text.push_str(&self.body);
++        }
++        text.chars().take(90).collect()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_line_gives_a_banner() {
++        let line = "1796147969196\tCalendrier\tRéunion\tDans 5 minutes\torg.gnome.Calendar\n";
++        let note = Notification::parse(line).unwrap();
++        assert_eq!(note.seq, 1_796_147_969_196);
++        assert_eq!(note.entry, "org.gnome.Calendar");
++        assert_eq!(note.banner_text(), "Calendrier · Réunion — Dans 5 minutes");
++    }
++
++    #[test]
++    fn empty_or_broken_lines_give_nothing() {
++        assert_eq!(Notification::parse(""), None);
++        assert_eq!(Notification::parse("12\tapp\t\t\t\n"), None);
++        assert_eq!(Notification::parse("abc\ta\tb\tc\td"), None);
++        assert_eq!(Notification::parse("12\ta\tb"), None);
++    }
++
++    #[test]
++    fn the_banner_is_cut_to_one_line() {
++        let note = Notification::parse(&format!("1\ta\t{}\t\t\n", "x".repeat(300))).unwrap();
++        assert_eq!(note.banner_text().chars().count(), 90);
++    }
++}
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 89ede8a..0272b58 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -588,6 +588,10 @@ pub enum StockAction {
+     OpenPage(Page),
+     /// Back to the main page (close key of the volume, lights and system pages).
+     ClosePage,
++    /// The banner: opens the application that sent the notification.
++    NotificationOpen,
++    /// The banner's cross: hides it.
++    NotificationDismiss,
+     /// Absolute levels in percent, from a slider position.
+     SetVolume(u8),
+     SetDisplayBrightness(u8),
+@@ -774,6 +778,10 @@ const MAIN_PAGE: [Slot; 6] = [
+     slot(Item::MediaNext, 1_050, 152, 3),
+ ];
+ /// Forecast plate: the span of the three media keys.
++/// Notification banner: from the media keys to the right edge, cross at its end.
++const BANNER_X: u32 = 730;
++const BANNER_WIDTH: u32 = NATIVE_WIDTH - BANNER_X;
++const BANNER_CROSS: u32 = 110;
+ const FORECAST_X: u32 = 730;
+ const FORECAST_WIDTH: u32 = 1_202 - FORECAST_X;
+ /// System meter start; folded, it runs up to the compact volume key.
+@@ -989,6 +997,8 @@ pub struct StockBar {
+     call_active: bool,
+     /// A timer runs or rings: its chip shows on the main page.
+     timer_on: bool,
++    /// A notification banner covers the right of the main page.
++    banner: bool,
+     /// Plexamp is the player: the main-page meter (showing the track) opens its page.
+     plexamp: bool,
+     /// A player plays and `t1-plexamp state` describes it: the main-page meter shows
+@@ -1025,6 +1035,7 @@ impl StockBar {
+                 page: Page::Main,
+                 call_active: false,
+                 timer_on: false,
++                banner: false,
+                 plexamp: false,
+                 reading: false,
+                 forecast: false,
+@@ -1095,6 +1106,12 @@ impl StockBar {
+         Self { timer_on: on, ..self }
+     }
+ 
++    /// Same bar knowing whether a notification banner shows (main page only).
++    #[must_use]
++    pub const fn with_banner(self, on: bool) -> Self {
++        Self { banner: on, ..self }
++    }
++
+     /// Same bar knowing whether a call is in progress.
+     #[must_use]
+     pub const fn with_call(self, active: bool) -> Self {
+@@ -1285,6 +1302,13 @@ impl StockBar {
+                 .find(|index| contains(self.app_slot(*index), x, y))
+                 .map(StockAction::LaunchApp);
+         }
++        if self.banner_shown() && x >= self.scaled_x(BANNER_X) {
++            return Some(if x >= self.scaled_x(BANNER_X + BANNER_WIDTH - BANNER_CROSS) {
++                StockAction::NotificationDismiss
++            } else {
++                StockAction::NotificationOpen
++            });
++        }
+         if self.page == Page::Clipboard && x >= self.scaled_x(CLIP_STRIP_X) {
+             return self.clip_entry_at(x).map(StockAction::CopyClipboard);
+         }
+@@ -1523,6 +1547,9 @@ impl StockBar {
+         if self.page() == Page::Clipboard {
+             self.draw_clipboard_strip(frame, pressed, system)?;
+         }
++        if self.banner_shown() {
++            self.draw_banner(frame, pressed, system)?;
++        }
+         Ok(())
+     }
+ 
+@@ -2519,6 +2546,38 @@ impl StockBar {
+         Ok(())
+     }
+ 
++    fn banner_shown(self) -> bool {
++        self.banner && self.page == Page::Main && !self.apps_open()
++    }
++
++    /// The notification banner: a plate over the media keys, the meter and the
++    /// volume, its line at the left and a cross at the right.
++    fn draw_banner(
++        self,
++        frame: &mut Xrgb8888Frame<'_>,
++        pressed: Option<StockAction>,
++        system: &SystemInfo,
++    ) -> Result<(), StockSliceError> {
++        let plate = Rectangle {
++            x: self.scaled_x(BANNER_X),
++            y: 0,
++            width: self.scaled_x(BANNER_WIDTH),
++            height: self.height,
++        };
++        self.draw_plate(frame, plate, CAPSULE_RADIUS, StockAction::NotificationOpen, pressed)?;
++        let cross_width = self.scaled_x(BANNER_CROSS);
++        let text = Rectangle {
++            x: plate.x + self.scaled_x(24),
++            width: plate.width.saturating_sub(cross_width + self.scaled_x(48)),
++            ..plate
++        };
++        stock_art::draw_text(frame, text, system.banner.as_deref().unwrap_or(""), LABEL, Align::Left)?;
++        let cross = Rectangle { x: plate.x + plate.width - cross_width, width: cross_width, ..plate };
++        self.draw_separator(frame, cross)?;
++        stock_art::draw_symbol(frame, cross, Symbol::Close, LABEL)?;
++        Ok(())
++    }
++
+     /// Network throughput wave: received bars (green) with the sent ones
+     /// (orange) beside them, square-root scaled against the busiest second of
+     /// the window (at least 100 ko/s, so idle noise stays low).
+@@ -3492,6 +3551,28 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_banner_covers_the_right_of_the_main_page_only() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
++        let plain = bar.with_page(Page::Main);
++        let banner = plain.with_banner(true);
++        // left of the banner nothing changes, Esc and the keys stay reachable
++        assert_eq!(banner.action_at(at(10), false), plain.action_at(at(10), false));
++        assert_eq!(banner.action_at(at(300), false), plain.action_at(at(300), false));
++        // the media keys, meter and volume are covered by the banner text
++        for x in [760, 1_100, 1_500, 1_900] {
++            assert_eq!(banner.action_at(at(x), false), Some(StockAction::NotificationOpen));
++        }
++        // the cross at its right end dismisses
++        assert_eq!(banner.action_at(at(2_120), false), Some(StockAction::NotificationDismiss));
++        // other pages, the launcher and the function row ignore the flag
++        assert_ne!(
++            banner.with_page(Page::System).action_at(at(1_500), false),
++            Some(StockAction::NotificationOpen)
++        );
++        assert_ne!(banner.action_at(at(1_500), true), Some(StockAction::NotificationOpen));
++    }
++
+     #[test]
+     fn secondary_pages_close_and_sliders_span_their_track() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all());
+@@ -3713,6 +3794,7 @@ mod tests {
+         let timer_idle = StockLevels { timer_minutes: 25, ..levels };
+         for (name, page, open, levels) in [
+             ("main-minuteur", Page::Main, 0, timer_running),
++            ("main-notification", Page::Main, 0, timer_idle),
+             ("outils", Page::Tools, 0, timer_idle),
+             ("outils-enregistrement", Page::Tools, 0, StockLevels { recording_seconds: Some(135), ..timer_idle }),
+             
+@@ -3738,8 +3820,12 @@ mod tests {
+             let mut pixels = vec![0_u8; (NATIVE_WIDTH * NATIVE_HEIGHT * 4) as usize];
+             let mut frame =
+                 Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
++            let mut system = system.clone();
++            system.banner = (name == "main-notification")
++                .then(|| "Calendrier · Réunion d'équipe — Dans 5 minutes, salle Alpha".to_owned());
+             bar.with_page(page)
+                 .with_timer(name == "main-minuteur")
++                .with_banner(name == "main-notification")
+                 .with_plexamp(name.starts_with("plexamp"))
+                 .with_reading(name.starts_with("plexamp"))
+                 .with_audio_open(open)
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index 3c79171..4a35be5 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -70,6 +70,8 @@ pub struct SystemInfo {
+     pub vram_mib: Option<(u32, u32)>,
+     /// Network throughput of the physical interfaces in bytes per second (received, sent).
+     pub network_bytes_per_second: Option<(u64, u64)>,
++    /// Text of the notification banner while one shows, filled by the renderer.
++    pub banner: Option<String>,
+     /// The last `HISTORY` throughput readings (received, sent), oldest first.
+     pub net_history: VecDeque<(u64, u64)>,
+     /// « Title — Artist » of the playing track (MPRIS), filled by the renderer.
+-- 
+2.47.3
+
+From 15c999f531b768bafca5eee252339f3590770946 Mon Sep 17 00:00:00 2001
+From: benoit <b.moulin@outlook.fr>
+Date: Tue, 1 Dec 2026 19:17:16 +0100
+Subject: [PATCH 13/13] Touch Bar : page de raccourcis par application
+ (balayage sur la zone centrale)
+
+---
+ crates/t1-touchbar/src/builtin_renderer.rs | 62 +++++++++++++++++-
+ crates/t1-touchbar/src/desktop_provider.rs |  6 ++
+ crates/t1-touchbar/src/lib.rs              |  1 +
+ crates/t1-touchbar/src/shortcuts.rs        | 53 +++++++++++++++
+ crates/t1-touchbar/src/stock_slice.rs      | 76 +++++++++++++++++++++-
+ crates/t1-touchbar/src/system_info.rs      |  2 +
+ 6 files changed, 198 insertions(+), 2 deletions(-)
+ create mode 100644 crates/t1-touchbar/src/shortcuts.rs
+
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index 9dfb90f..34950d0 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -1100,6 +1100,11 @@ impl RendererSession {
+                 self.hide_notification();
+                 Ok(())
+             }
++            StockAction::Shortcut(number) => {
++                dispatch_desktop(provider, DesktopAction::Shortcut(number));
++                self.page_touched_at = self.now;
++                Ok(())
++            }
+             StockAction::NotificationDismiss => {
+                 self.hide_notification();
+                 Ok(())
+@@ -1813,6 +1818,14 @@ impl RendererSession {
+             self.stock = stock;
+             self.input.set_stock(stock);
+         }
++        if page == Page::Shortcuts {
++            // the focused application's keys, read when the page opens
++            let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
++            let config = std::env::var_os("HOME")
++                .map(|home| std::path::Path::new(&home).join(".config/t1bridge/shortcuts.conf"))
++                .unwrap_or_default();
++            self.system.shortcuts = crate::shortcuts::load(std::path::Path::new(&runtime), &config);
++        }
+         self.page_touched_at = self.now;
+         self.system_sampled_at = None;
+         self.net_poll_at = None;
+@@ -1850,7 +1863,7 @@ impl RendererSession {
+             Page::Clipboard => Some(CLIPBOARD_PAGE_TIMEOUT),
+             Page::Player => Some(PLAYER_PAGE_TIMEOUT),
+             Page::PlayerMenu | Page::PlayerQueue => Some(CLIPBOARD_PAGE_TIMEOUT),
+-            Page::Tools => Some(TOOLS_PAGE_TIMEOUT),
++            Page::Tools | Page::Shortcuts => Some(TOOLS_PAGE_TIMEOUT),
+             _ => None,
+         };
+         if timeout.is_some_and(|timeout| {
+@@ -2580,6 +2593,8 @@ struct InputInterpreter {
+     /// Finger sweeping the clipboard strip: its press position and the scroll
+     /// then; the strip follows it once it has moved [`CLIPBOARD_TAP_SLOP`].
+     clip_swipe: Option<ClipSwipe>,
++    /// Start x of a press that may become the swipe opening the shortcuts page.
++    shortcut_swipe: Option<f64>,
+     /// When the finger held on the Plexamp reading becomes a long press.
+     long_press_at: Option<Duration>,
+     /// Last tap action and when it (or a bounce of it) was seen, for [`TAP_BOUNCE`].
+@@ -2623,6 +2638,7 @@ impl InputInterpreter {
+             suppress_tap: None,
+             scrub: None,
+             clip_swipe: None,
++            shortcut_swipe: None,
+             long_press_at: None,
+             last_tap: None,
+             calendar_tap: None,
+@@ -2813,6 +2829,28 @@ impl InputInterpreter {
+                     crate::gesture::Gesture::Hold(_) => {}
+                 }
+             }
++            match gesture {
++                crate::gesture::Gesture::Press(contact) => {
++                    self.shortcut_swipe = self
++                        .stock
++                        .swipe_zone_at(contact, self.fn_pressed)
++                        .then(|| contact.x());
++                }
++                crate::gesture::Gesture::Drag { to, .. } => {
++                    if let Some(from_x) = self.shortcut_swipe
++                        && (to.x() - from_x).abs() >= self.stock.swipe_distance()
++                    {
++                        self.shortcut_swipe = None;
++                        self.pressed = None;
++                        actions.push(StockAction::OpenPage(Page::Shortcuts));
++                        continue;
++                    }
++                }
++                crate::gesture::Gesture::Release(_) | crate::gesture::Gesture::Tap(_) => {
++                    self.shortcut_swipe = None;
++                }
++                _ => {}
++            }
+             let dragged = match gesture {
+                 crate::gesture::Gesture::DragStart(contact)
+                 | crate::gesture::Gesture::Drag { to: contact, .. } => Some(contact),
+@@ -3070,6 +3108,7 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::Screenshot
+         | StockAction::NotificationOpen
+         | StockAction::NotificationDismiss
++        | StockAction::Shortcut(_)
+         | StockAction::ToggleVpn
+         | StockAction::ToggleRecording
+         | StockAction::SetTimerMinutes(_)
+@@ -3869,6 +3908,27 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_horizontal_swipe_on_the_middle_of_the_main_page_opens_the_shortcuts() {
++        // the synthetic display is 130 px wide: the middle of the main page is x 44..100
++        let mut interpreter = new_interpreter();
++        interpreter.ingest(&input(1, false, vec![contact(1, 48, 10)]), None).expect("press");
++        let mut opened = Vec::new();
++        for (time, x) in [(2, 52), (3, 56), (4, 60), (5, 64)] {
++            opened.extend(interpreter.ingest(&input(time, false, vec![contact(1, x, 10)]), None).expect("drag").actions);
++        }
++        interpreter.ingest(&input(6, false, Vec::new()), None).expect("release");
++        assert_eq!(opened, [StockAction::OpenPage(Page::Shortcuts)]);
++        // a short wobble, or a swipe starting on the left keys, opens nothing
++        interpreter.ingest(&input(7, false, vec![contact(1, 48, 10)]), None).expect("press");
++        let wobble = interpreter.ingest(&input(8, false, vec![contact(1, 51, 10)]), None).expect("wobble");
++        assert!(!wobble.actions.contains(&StockAction::OpenPage(Page::Shortcuts)));
++        interpreter.ingest(&input(9, false, Vec::new()), None).expect("release");
++        interpreter.ingest(&input(10, false, vec![contact(1, 18, 10)]), None).expect("press");
++        let left = interpreter.ingest(&input(11, false, vec![contact(1, 40, 10)]), None).expect("drag");
++        assert!(!left.actions.contains(&StockAction::OpenPage(Page::Shortcuts)));
++    }
++
+     #[test]
+     fn a_long_press_on_the_plexamp_reading_is_cancelled_without_a_tap() {
+         let dimensions = DisplayDimensions::new(2_170, 60).expect("native dimensions");
+diff --git a/crates/t1-touchbar/src/desktop_provider.rs b/crates/t1-touchbar/src/desktop_provider.rs
+index 5a6bbc6..a539ef2 100644
+--- a/crates/t1-touchbar/src/desktop_provider.rs
++++ b/crates/t1-touchbar/src/desktop_provider.rs
+@@ -199,6 +199,8 @@ pub enum DesktopAction {
+     PlayerState,
+     /// Reads wifi, IP and VPN (`net-state`); the result is published for [`take_net_info`].
+     NetState,
++    /// Sends the N-th shortcut (1 to 5) of the focused application (`shortcut N`, `t1-shortcuts run`).
++    Shortcut(u8),
+     /// Opens the application that sent the notification on the banner (`open-notification`, detached).
+     OpenNotification,
+     /// Brings the WireGuard connection up, or down when it is up (`toggle-vpn`, detached).
+@@ -660,6 +662,10 @@ fn action_arguments(operation: ProviderOperation) -> Vec<OsString> {
+         ProviderOperation::Desktop(DesktopAction::NetState) => {
+             arguments.push(OsString::from("net-state"));
+         }
++        ProviderOperation::Desktop(DesktopAction::Shortcut(number)) => {
++            arguments.push(OsString::from("shortcut"));
++            arguments.push(OsString::from(number.to_string()));
++        }
+         ProviderOperation::Desktop(DesktopAction::OpenNotification) => {
+             arguments.push(OsString::from("open-notification"));
+         }
+diff --git a/crates/t1-touchbar/src/lib.rs b/crates/t1-touchbar/src/lib.rs
+index 17a5c44..89ca961 100644
+--- a/crates/t1-touchbar/src/lib.rs
++++ b/crates/t1-touchbar/src/lib.rs
+@@ -17,4 +17,5 @@ pub mod stock_slice;
+ pub mod system_info;
+ pub mod native_status;
+ pub mod notification;
++pub mod shortcuts;
+ pub mod touch_id_overlay;
+diff --git a/crates/t1-touchbar/src/shortcuts.rs b/crates/t1-touchbar/src/shortcuts.rs
+new file mode 100644
+index 0000000..b7570bc
+--- /dev/null
++++ b/crates/t1-touchbar/src/shortcuts.rs
+@@ -0,0 +1,53 @@
++//! Per-application shortcuts of the shortcuts page. The GNOME extension `t1-osd`
++//! writes the focused window's class in `$XDG_RUNTIME_DIR/t1-focus`;
++//! `~/.config/t1bridge/shortcuts.conf` (`class<TAB>label<TAB>combo`, `*` = common)
++//! gives the keys; `t1-shortcuts run N` sends the N-th one (same resolution there).
++
++use std::path::Path;
++
++/// Keys of the page.
++pub const COUNT: usize = 5;
++
++/// Labels of the shortcuts for `class`: its own lines first, then the common ones (`*`).
++#[must_use]
++pub fn resolve(config: &str, class: &str) -> Vec<String> {
++    let rows: Vec<(&str, &str)> = config
++        .lines()
++        .filter(|line| !line.starts_with('#'))
++        .filter_map(|line| {
++            let mut fields = line.split('\t');
++            let (target, label, _combo) = (fields.next()?, fields.next()?, fields.next()?);
++            Some((target, label))
++        })
++        .collect();
++    let own = rows.iter().filter(|(target, _)| !class.is_empty() && *target == class);
++    let common = rows.iter().filter(|(target, _)| *target == "*");
++    own.chain(common).take(COUNT).map(|(_, label)| (*label).to_owned()).collect()
++}
++
++/// The shortcuts for the focused window, read from the runtime directory and the user's config.
++#[must_use]
++pub fn load(runtime: &Path, config: &Path) -> Vec<String> {
++    let class = std::fs::read_to_string(runtime.join("t1-focus")).unwrap_or_default();
++    let config = std::fs::read_to_string(config).unwrap_or_default();
++    resolve(&config, class.lines().next().unwrap_or("").trim())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const CONFIG: &str = "# commentaire\nfirefox\tOnglet\tctrl+t\nfirefox\tRecharger\tctrl+r\n*\tCopier\tctrl+c\n*\tColler\tctrl+v\n*\tAnnuler\tctrl+z\n*\tTout\tctrl+a\nmauvaise ligne\n";
++
++    #[test]
++    fn the_applications_lines_come_first_then_the_common_ones_up_to_five() {
++        assert_eq!(resolve(CONFIG, "firefox"), ["Onglet", "Recharger", "Copier", "Coller", "Annuler"]);
++    }
++
++    #[test]
++    fn an_unknown_or_unknown_class_gets_the_common_ones() {
++        assert_eq!(resolve(CONFIG, "inconnu"), ["Copier", "Coller", "Annuler", "Tout"]);
++        assert_eq!(resolve(CONFIG, ""), ["Copier", "Coller", "Annuler", "Tout"]);
++        assert!(resolve("", "firefox").is_empty());
++    }
++}
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 0272b58..d1b2c15 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -564,6 +564,8 @@ pub enum Page {
+     Resources,
+     /// Wifi, IP address and VPN switch (a touch on the network key of the system page).
+     Network,
++    /// Shortcuts of the focused application (a horizontal swipe on the main page).
++    Shortcuts,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -590,6 +592,8 @@ pub enum StockAction {
+     ClosePage,
+     /// The banner: opens the application that sent the notification.
+     NotificationOpen,
++    /// A key of the shortcuts page (1 to 5).
++    Shortcut(u8),
+     /// The banner's cross: hides it.
+     NotificationDismiss,
+     /// Absolute levels in percent, from a slider position.
+@@ -745,6 +749,8 @@ enum Item {
+     PlayerRadio,
+     /// Plexamp queue entry (0 = next track).
+     QueueEntry(u8),
++    /// Shortcuts page key (0 to 4).
++    Shortcut(u8),
+ }
+ 
+ /// Native position of an element; consecutive elements sharing `group` are
+@@ -780,6 +786,11 @@ const MAIN_PAGE: [Slot; 6] = [
+ /// Forecast plate: the span of the three media keys.
+ /// Notification banner: from the media keys to the right edge, cross at its end.
+ const BANNER_X: u32 = 730;
++/// Where a horizontal swipe opens the shortcuts page: media keys up to the volume key.
++/// A horizontal drag of this many native pixels opens the shortcuts.
++const SWIPE_DISTANCE: u32 = 140;
++const SWIPE_ZONE_X: u32 = 730;
++const SWIPE_ZONE_END: u32 = 1_900;
+ const BANNER_WIDTH: u32 = NATIVE_WIDTH - BANNER_X;
+ const BANNER_CROSS: u32 = 110;
+ const FORECAST_X: u32 = 730;
+@@ -936,6 +947,15 @@ const RESOURCES_PAGE: [Slot; 4] = [
+     slot(Item::Gpu, 1_230, 480, 3),
+     slot(Item::Vram, 1_726, 444, 4),
+ ];
++/// Five shortcuts of the focused application, labels from `SystemInfo.shortcuts`.
++const SHORTCUTS_PAGE: [Slot; 6] = [
++    slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
++    slot(Item::Shortcut(0), 278, 365, 1),
++    slot(Item::Shortcut(1), 659, 365, 2),
++    slot(Item::Shortcut(2), 1_040, 365, 3),
++    slot(Item::Shortcut(3), 1_421, 365, 4),
++    slot(Item::Shortcut(4), 1_802, 368, 5),
++];
+ /// Wifi, IP address and VPN switch.
+ const NETWORK_PAGE: [Slot; 4] = [
+     slot(Item::Close, APPS_CLOSE_X, APPS_CLOSE_WIDTH, 0),
+@@ -1319,6 +1339,26 @@ impl StockBar {
+         self.item_action(item, x)
+     }
+ 
++    /// Horizontal distance of the swipe, in display pixels.
++    #[must_use]
++    pub fn swipe_distance(self) -> f64 {
++        f64::from(self.scaled_x(SWIPE_DISTANCE).max(1))
++    }
++
++    /// Whether a press here may start the swipe that opens the shortcuts page: the
++    /// middle of the main page (media keys and meter), where nothing follows a finger.
++    #[must_use]
++    pub fn swipe_zone_at(self, contact: DisplayContact, fn_held: bool) -> bool {
++        let x = contact.x();
++        self.page == Page::Main
++            && !fn_held
++            && !self.apps_open()
++            && !self.banner_shown()
++            && x >= f64::from(self.scaled_x(SWIPE_ZONE_X))
++            && x < f64::from(self.scaled_x(SWIPE_ZONE_END))
++            && self.drag_action_at(contact, false).is_none()
++    }
++
+     /// Slider value under a dragging contact, for the controls that follow the
+     /// finger (sliders, and the volume key of the main page).
+     #[must_use]
+@@ -1428,6 +1468,7 @@ impl StockBar {
+             Item::PlayerQueueKey => StockAction::OpenPage(Page::PlayerQueue),
+             Item::PlayerRadio => StockAction::Player(PlayerOp::Radio),
+             Item::QueueEntry(index) => StockAction::PlayerJump(index),
++            Item::Shortcut(index) => StockAction::Shortcut(index + 1),
+             Item::CpuGraph if self.page == Page::System => StockAction::OpenPage(Page::Resources),
+             Item::CpuGraph if self.page == Page::Resources => StockAction::ClosePage,
+             Item::Network => StockAction::OpenPage(Page::Network),
+@@ -1875,6 +1916,11 @@ impl StockBar {
+                 let color = if system.player.server { LABEL } else { DIM_LABEL };
+                 self.draw_icon_and_label(frame, bounds, Symbol::Radio, "Radio de l’artiste", color)?;
+             }
++            Item::Shortcut(index) => {
++                if let Some(label) = system.shortcuts.get(usize::from(index)) {
++                    stock_art::draw_text(frame, bounds, label, LABEL, Align::Center)?;
++                }
++            }
+             Item::QueueEntry(index) => match system.player.queue.get(usize::from(index)) {
+                 Some(entry) => self.draw_cover_and_lines(
+                     frame,
+@@ -2954,6 +3000,7 @@ impl StockBar {
+             Page::PlayerMenu => &PLAYER_MENU_PAGE,
+             Page::PlayerQueue => &PLAYER_QUEUE_PAGE,
+             Page::Tools => &TOOLS_PAGE,
++            Page::Shortcuts => &SHORTCUTS_PAGE,
+             Page::Resources => &RESOURCES_PAGE,
+             Page::Network => &NETWORK_PAGE,
+         };
+@@ -3026,7 +3073,8 @@ impl StockBar {
+             | Item::PlayerRepeat
+             | Item::PlayerQueueKey
+             | Item::PlayerRadio
+-            | Item::QueueEntry(_) => true,
++            | Item::QueueEntry(_)
++            | Item::Shortcut(_) => true,
+         }
+     }
+ 
+@@ -3295,6 +3343,7 @@ mod tests {
+             Page::System,
+             Page::Call,
+             Page::Tools,
++            Page::Shortcuts,
+             Page::Resources,
+             Page::Network,
+         ] {
+@@ -3551,6 +3600,25 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn the_shortcuts_page_has_five_keys_and_a_close() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap().with_page(Page::Shortcuts);
++        let items = bar.page_items();
++        assert_eq!(items[0].item, Item::Close);
++        for (index, item) in items[1..].iter().enumerate() {
++            let at_centre = at(item.bounds.x + item.bounds.width / 2);
++            let number = u8::try_from(index + 1).unwrap();
++            assert_eq!(bar.action_at(at_centre, false), Some(StockAction::Shortcut(number)));
++        }
++        // the zone of the swipe: media keys and meter, not the left keys, not the volume
++        let main = bar.with_page(Page::Main);
++        assert!(main.swipe_zone_at(at(900), false));
++        assert!(!main.swipe_zone_at(at(300), false));
++        assert!(!main.swipe_zone_at(at(2_000), false));
++        assert!(!main.with_banner(true).swipe_zone_at(at(900), false));
++        assert!(!bar.swipe_zone_at(at(900), false));
++    }
++
+     #[test]
+     fn the_banner_covers_the_right_of_the_main_page_only() {
+         let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
+@@ -3795,6 +3863,7 @@ mod tests {
+         for (name, page, open, levels) in [
+             ("main-minuteur", Page::Main, 0, timer_running),
+             ("main-notification", Page::Main, 0, timer_idle),
++            ("raccourcis", Page::Shortcuts, 0, timer_idle),
+             ("outils", Page::Tools, 0, timer_idle),
+             ("outils-enregistrement", Page::Tools, 0, StockLevels { recording_seconds: Some(135), ..timer_idle }),
+             
+@@ -3821,6 +3890,11 @@ mod tests {
+             let mut frame =
+                 Xrgb8888Frame::new(NATIVE_WIDTH, NATIVE_HEIGHT, NATIVE_WIDTH * 4, &mut pixels).unwrap();
+             let mut system = system.clone();
++            if name == "raccourcis" {
++                system.shortcuts = ["Nouvel onglet", "Fermer l'onglet", "Rouvrir l'onglet", "Recharger", "Précédent"]
++                    .map(str::to_owned)
++                    .to_vec();
++            }
+             system.banner = (name == "main-notification")
+                 .then(|| "Calendrier · Réunion d'équipe — Dans 5 minutes, salle Alpha".to_owned());
+             bar.with_page(page)
+diff --git a/crates/t1-touchbar/src/system_info.rs b/crates/t1-touchbar/src/system_info.rs
+index 4a35be5..37fef71 100644
+--- a/crates/t1-touchbar/src/system_info.rs
++++ b/crates/t1-touchbar/src/system_info.rs
+@@ -70,6 +70,8 @@ pub struct SystemInfo {
+     pub vram_mib: Option<(u32, u32)>,
+     /// Network throughput of the physical interfaces in bytes per second (received, sent).
+     pub network_bytes_per_second: Option<(u64, u64)>,
++    /// Labels of the shortcuts page (focused application's first), filled when it opens.
++    pub shortcuts: Vec<String>,
+     /// Text of the notification banner while one shows, filled by the renderer.
+     pub banner: Option<String>,
+     /// The last `HISTORY` throughput readings (received, sent), oldest first.
+-- 
+2.47.3
+

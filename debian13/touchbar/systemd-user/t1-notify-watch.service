@@ -1,0 +1,12 @@
+[Unit]
+Description=Touch Bar : observateur des notifications du bureau (bandeau de l'accueil)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/t1-notify-watch
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

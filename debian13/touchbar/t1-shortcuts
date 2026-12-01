@@ -1,0 +1,23 @@
+#!/bin/bash
+# Raccourcis par application pour la Touch Bar (01/12).
+#   t1-shortcuts list     → « libellé<TAB>raccourci », 5 lignes au plus : celles de l'application au premier plan
+#                           (classe écrite par l'extension t1-osd dans $XDG_RUNTIME_DIR/t1-focus), puis les communs (« * »)
+#   t1-shortcuts run N    → envoie le N-ième (1 à 5) par l'extension t1-osd (clavier virtuel de gnome-shell)
+# Configuration : ~/.config/t1bridge/shortcuts.conf (même résolution côté Rust : shortcuts.rs).
+set -u
+conf="${T1_SHORTCUTS_CONF:-$HOME/.config/t1bridge/shortcuts.conf}"
+focus="${XDG_RUNTIME_DIR:-/run/user/$UID}/t1-focus"
+class=$(head -n1 "$focus" 2>/dev/null)
+list() {
+  [ -r "$conf" ] || exit 0
+  awk -F'\t' -v c="$class" '/^#/ || NF < 3 {next} $1 == c {a[++n] = $2 "\t" $3} $1 == "*" {b[++m] = $2 "\t" $3} END {for (i = 1; i <= n; i++) print a[i]; for (i = 1; i <= m; i++) print b[i]}' "$conf" | head -n 5
+}
+case "${1:-}" in
+  list) list ;;
+  run)
+    [[ ${2:-} =~ ^[1-5]$ ]] || exit 2
+    combo=$(list | sed -n "${2}p" | cut -f2)
+    [[ $combo =~ ^[A-Za-z0-9+_]+$ ]] || exit 1
+    exec gdbus call --session --dest org.gnome.Shell --object-path /fr/benoit/T1Osd --method fr.benoit.T1Osd.Keys "$combo" >/dev/null ;;
+  *) echo "usage : t1-shortcuts list | run N" >&2; exit 2 ;;
+esac

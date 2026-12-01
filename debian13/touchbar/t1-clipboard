@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""Historique du presse-papiers pour la Touch Bar (fournisseurs KDE et GNOME).
+
+  t1-clipboard list      les 20 derniers éléments texte, un par ligne, le plus récent d'abord
+  t1-clipboard copy N    remet l'élément N (0 = le plus récent) dans le presse-papiers
+
+Sources, dans l'ordre :
+  - KDE : Klipper (D-Bus org.kde.klipper), historique et écriture du presse-papiers ;
+  - GNOME : extension Copyous (~/.local/share/copyous@boerdereinar.dev/clipboard.json) pour
+    l'historique, extension t1-osd (fr.benoit.T1Osd.SetClipboard) pour l'écriture.
+Tout passe par busctl : le texte est un argument à part, jamais réinterprété.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ENTRIES = 20
+LINE_MAX = 160
+COPYOUS = os.path.expanduser("~/.local/share/copyous@boerdereinar.dev/clipboard.json")
+SKIP_TYPES = {"Image", "File", "Files"}
+
+
+def busctl(*args):
+    return subprocess.run(["busctl", "--user", "--json=short", *args],
+                          capture_output=True, text=True, timeout=1, check=True).stdout
+
+
+def klipper_history():
+    try:
+        out = busctl("call", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper",
+                     "getClipboardHistoryMenu")
+    except (subprocess.SubprocessError, OSError):
+        return None
+    # Klipper liste les images sous la forme « ▨ 1849 x 584 » : on ne garde que le texte.
+    return [text for text in json.loads(out)["data"][0]
+            if text.strip() and not re.fullmatch(r"▨ \d+ x \d+", text.strip())]
+
+
+def copyous_history():
+    try:
+        with open(COPYOUS, encoding="utf-8") as handle:
+            entries = json.load(handle).get("entries", [])
+    except (OSError, ValueError):
+        return []
+    texts = [e for e in entries
+             if isinstance(e.get("content"), str) and e.get("type") not in SKIP_TYPES
+             and e["content"].strip()]
+    texts.sort(key=lambda e: e.get("datetime") or "", reverse=True)
+    return [e["content"] for e in texts]
+
+
+def history():
+    found = klipper_history()
+    return (found, "kde") if found is not None else (copyous_history(), "gnome")
+
+
+def one_line(text):
+    text = " ⏎ ".join(part.strip() for part in text.strip().splitlines() if part.strip())
+    text = " ".join(text.replace("\t", " ").split())
+    return text if len(text) <= LINE_MAX else text[:LINE_MAX - 1] + "…"
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "list":
+        for text in history()[0][:ENTRIES]:
+            print(one_line(text))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "copy" and sys.argv[2].isdigit():
+        entries, source = history()
+        index = int(sys.argv[2])
+        if index >= min(len(entries), ENTRIES):
+            return 1
+        text = entries[index]
+        if source == "kde":
+            busctl("call", "org.kde.klipper", "/klipper", "org.kde.klipper.klipper",
+                   "setClipboardContents", "s", text)
+        else:
+            busctl("call", "org.gnome.Shell", "/fr/benoit/T1Osd", "fr.benoit.T1Osd",
+                   "SetClipboard", "s", text)
+        return 0
+    print(__doc__.strip().splitlines()[2:4], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

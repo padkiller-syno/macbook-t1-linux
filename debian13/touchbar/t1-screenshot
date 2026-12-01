@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Capture de zone pour la Touch Bar (page Outils, touche « Capture d'écran »).
+
+org.gnome.Shell.Screenshot refuse les appelants extérieurs (« Access denied ») : on passe par le portail
+xdg-desktop-portal, qui en mode interactif il ouvre la sélection de zone de GNOME (Échap pour annuler). Le portail range le fichier
+dans ~/Images ; on le déplace dans « Captures d’écran » avec le nom que GNOME donne aux siennes.
+Lancé détaché par t1-desktop-provider (systemd-run --user), pas de sortie attendue.
+"""
+import os, shutil, sys, time
+from urllib.parse import unquote, urlparse
+
+import gi
+from gi.repository import Gio, GLib
+
+PORTAL = 'org.freedesktop.portal.Desktop'
+
+
+def notify(text):
+    """Bannière GNOME par D-Bus (pas de notify-send installé)."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
+                      'org.freedesktop.Notifications', 'Notify',
+                      GLib.Variant('(susssasa{sv}i)', ('Touch Bar', 0, 'camera-photo-symbolic', 'Touch Bar', text,
+                                                       [], {}, 4000)),
+                      None, Gio.DBusCallFlags.NONE, 2000, None)
+    except GLib.Error:
+        pass
+
+
+def main():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    sender = bus.get_unique_name()[1:].replace('.', '_')
+    token = 't1shot%d' % os.getpid()
+    box = []
+    bus.signal_subscribe(PORTAL, 'org.freedesktop.portal.Request', 'Response',
+                         '/org/freedesktop/portal/desktop/request/%s/%s' % (sender, token), None,
+                         Gio.DBusSignalFlags.NONE, lambda *a: box.append(a[5].unpack()))
+    options = {'interactive': GLib.Variant('b', True), 'handle_token': GLib.Variant('s', token)}
+    bus.call_sync(PORTAL, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.Screenshot', 'Screenshot',
+                  GLib.Variant('(sa{sv})', ('', options)), None, Gio.DBusCallFlags.NONE, 5000, None)
+    ctx = GLib.MainContext.default()
+    GLib.timeout_add(250, lambda: True)
+    deadline = time.time() + 120  # le temps de tracer la zone
+    while not box and time.time() < deadline:
+        ctx.iteration(True)
+    if box and box[0][0] == 1:  # Échap : abandon voulu, rien à dire
+        return 0
+    if not box or box[0][0] != 0 or 'uri' not in box[0][1]:
+        notify('Capture impossible')
+        return 1
+    source = unquote(urlparse(box[0][1]['uri']).path)
+    pictures = os.path.expanduser('~/Images')
+    folder = os.path.join(pictures, 'Captures d’écran')
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, time.strftime('Capture d’écran du %Y-%m-%d %H-%M-%S.png'))
+    shutil.move(source, target)
+    notify('Capture enregistrée dans Images/Captures d’écran')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

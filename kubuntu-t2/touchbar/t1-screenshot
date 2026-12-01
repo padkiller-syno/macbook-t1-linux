@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Capture de zone pour la Touch Bar (page Outils, touche « Capture d'écran ») : Spectacle en mode zone.
+# Échap = abandon (rien n'est créé, pas de message). Lancé détaché par t1-desktop-provider.
+set -u
+dir="$HOME/Images/Captures d’écran"
+mkdir -p "$dir"
+file="$dir/Capture d’écran du $(date +%Y-%m-%d\ %H-%M-%S).png"
+spectacle -r -b -n -o "$file" >/dev/null 2>&1
+[ -s "$file" ] || { rm -f "$file"; exit 0; }
+wl-copy <"$file" 2>/dev/null || true
+gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+  --method org.freedesktop.Notifications.Notify 'Touch Bar' 0 camera-photo 'Touch Bar' \
+  'Capture enregistrée dans Images/Captures d’écran' '[]' '{}' 4000 >/dev/null 2>&1

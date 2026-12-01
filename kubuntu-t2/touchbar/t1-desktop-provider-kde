@@ -37,6 +37,19 @@ mpris() {  # mpris <Méthode>
   busctl --user call "$p" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "$1" >/dev/null
 }
 
+vpn_pick() {  # connexion WireGuard de NetworkManager : l'active, sinon la dernière utilisée → VPN_NAME, VPN_ON (1|0)
+  VPN_NAME=""; VPN_ON=0
+  local name type stamp best=0 active
+  active=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep ':wireguard$' | head -1)
+  if [ -n "$active" ]; then VPN_NAME=${active%:wireguard}; VPN_ON=1; return 0; fi
+  while IFS=: read -r name type stamp; do
+    [ "$type" = wireguard ] || continue
+    [[ $stamp =~ ^[0-9]+$ ]] || stamp=0
+    if [ -z "$VPN_NAME" ] || [ "$stamp" -gt "$best" ]; then VPN_NAME=${name//\\:/:}; best=$stamp; fi
+  done < <(nmcli -t -f NAME,TYPE,TIMESTAMP connection show 2>/dev/null)
+  return 0
+}
+
 percent() {  # percent <dossier backlight|leds> → PCT (vide si illisible)
   local b m; PCT=""
   read -r b <"$1/brightness" 2>/dev/null && read -r m <"$1/max_brightness" 2>/dev/null || return 0
@@ -229,7 +242,33 @@ case "${2:-}" in
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     read -r app <"${XDG_CACHE_HOME:-$HOME/.cache}/t1bridge/apps/$3.id" 2>/dev/null || exit 1
     systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch "$app" </dev/null >/dev/null 2>&1 ;;
-  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique Klipper, 20 lignes
+  net-state)   # page Réseau et touche Réseau : wifi, signal, IP, VPN ; une ligne, champs séparés par des tabulations
+    ssid=""; signal=""; ip=""; dev=""
+    wifi=$(nmcli -t -f IN-USE,SSID,SIGNAL device wifi 2>/dev/null | grep '^\*:' | head -1)
+    if [ -n "$wifi" ]; then
+      wifi=${wifi#\*:}; signal=${wifi##*:}; ssid=${wifi%:*}; ssid=${ssid//\\:/:}
+    fi
+    dev=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | grep -E ':(wifi|ethernet):connected$' | head -1)
+    dev=${dev%%:*}
+    [ -n "$dev" ] && ip=$(nmcli -g IP4.ADDRESS device show "$dev" 2>/dev/null | head -1) && ip=${ip%%/*}
+    vpn_pick
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ssid" "$signal" "$ip" "$VPN_NAME" "$VPN_ON" ;;
+  toggle-vpn)   # page Réseau : coupe le VPN actif, sinon relance le dernier utilisé ; détaché (nmcli attend la poignée de main)
+    vpn_pick
+    [ -n "$VPN_NAME" ] || exit 1
+    if [ "$VPN_ON" = 1 ]; then act=down; else act=up; fi
+    systemd-run --user --collect --quiet -- nmcli connection "$act" id "$VPN_NAME" </dev/null >/dev/null 2>&1 ;;
+  shortcut)   # raccourcis par application : touche 1 à 5 de la page, envoyée par l'extension t1-osd
+    [[ ${2:-} =~ ^[1-5]$ ]] || exit 1
+    exec "$HOME/.local/bin/t1-shortcuts" run "$2" ;;
+  open-notification)   # bandeau de notification : ouvre l'application émettrice (entrée .desktop lue dans le fichier du moniteur), détaché
+    entry=$(cut -f5 "${XDG_RUNTIME_DIR:-/run/user/$UID}/t1-notification" | head -n1) || exit 1
+    [[ $entry =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+    systemd-run --user --collect --quiet -- gtk-launch "${entry%.desktop}" </dev/null >/dev/null 2>&1 ;;
+  screenshot)   # page Outils : capture de zone (Spectacle), détachée (délai du provider : 500 ms)
+    systemd-run --user --collect --quiet -- "$HOME/.local/bin/t1-screenshot" </dev/null >/dev/null 2>&1 ;;
+  toggle-recording) exec "$HOME/.local/bin/t1-record" toggle </dev/null >/dev/null 2>&1 ;;   # démarre ou arrête (unité t1-record)
+  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique Klipper, 4 lignes
   clip-copy)    # N = rang dans l'historique (0 = le plus récent)
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     exec "$HOME/.local/bin/t1-clipboard" copy "$3" ;;

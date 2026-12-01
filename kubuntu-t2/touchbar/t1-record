@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Enregistrement de l'écran pour la Touch Bar (page Outils, touche « Enregistrer l'écran »).
+
+  t1-record toggle   démarre l'enregistrement, ou l'arrête s'il tourne (appelé par t1-desktop-provider)
+  t1-record run      le démon (lancé par `toggle` dans l'unité systemd utilisateur t1-record)
+
+Portail xdg-desktop-portal ScreenCast (KDE n'a pas d'API directe) +
+GStreamer : VP8 dans un WebM « streamable » (lisible même si le démon est tué ; pas d'encodeur H.264 sur le T2),
+sans son, curseur incrusté. Le premier lancement ouvre le sélecteur d'écran de KDE ; le jeton rendu
+par le portail est gardé dans ~/.config/t1bridge/screencast-token (persist_mode 2), les suivants sont
+silencieux. Le renderer lit `$XDG_RUNTIME_DIR/t1-record` (« <pid> <début en secondes> », présent
+seulement pendant l'enregistrement) pour afficher la durée sur la touche.
+"""
+import os, signal, subprocess, sys, time
+
+UNIT = 't1-record'
+RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
+STATE = os.path.join(RUNTIME, 't1-record')
+TOKEN = os.path.expanduser('~/.config/t1bridge/screencast-token')
+PORTAL = 'org.freedesktop.portal.Desktop'
+PATH = '/org/freedesktop/portal/desktop'
+
+
+def toggle():
+    active = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', UNIT + '.service']).returncode == 0
+    if active:
+        subprocess.run(['systemctl', '--user', 'kill', '--signal=SIGTERM', UNIT + '.service'], check=False)
+        return 0
+    return subprocess.run(['systemd-run', '--user', '--collect', '--quiet', '--unit=' + UNIT, '--',
+                           sys.executable, os.path.abspath(__file__), 'run']).returncode
+
+
+def notify(text):
+    from gi.repository import Gio, GLib
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
+                      'org.freedesktop.Notifications', 'Notify',
+                      GLib.Variant('(susssasa{sv}i)', ('Touch Bar', 0, 'media-record-symbolic', 'Touch Bar', text,
+                                                       [], {}, 5000)),
+                      None, Gio.DBusCallFlags.NONE, 2000, None)
+    except GLib.Error:
+        pass
+
+
+def run():
+    import gi
+    gi.require_version('Gst', '1.0')
+    from gi.repository import Gio, GLib, Gst
+
+    Gst.init(None)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    sender = bus.get_unique_name()[1:].replace('.', '_')
+    ctx = GLib.MainContext.default()
+    GLib.timeout_add(250, lambda: True)
+    counter = [0]
+
+    def request(interface, method, make_params, timeout=180):
+        """Appel du portail dont le résultat arrive par le signal Response de l'objet Request."""
+        counter[0] += 1
+        token = 't1rec%d_%d' % (os.getpid(), counter[0])
+        box = []
+        sub = bus.signal_subscribe(PORTAL, 'org.freedesktop.portal.Request', 'Response',
+                                   '/org/freedesktop/portal/desktop/request/%s/%s' % (sender, token), None,
+                                   Gio.DBusSignalFlags.NONE,
+                                   lambda *a: box.append(a[5].unpack()))
+        options = {'handle_token': GLib.Variant('s', token)}
+        bus.call_sync(PORTAL, PATH, interface, method, make_params(options), None, Gio.DBusCallFlags.NONE, 5000, None)
+        deadline = time.time() + timeout
+        while not box and time.time() < deadline:
+            ctx.iteration(True)
+        bus.signal_unsubscribe(sub)
+        if not box or box[0][0] != 0:
+            raise RuntimeError('portail : %s refusé ou sans réponse' % method)
+        return box[0][1]
+
+    cast = 'org.freedesktop.portal.ScreenCast'
+    session_token = 't1recsess%d' % os.getpid()
+    created = request(cast, 'CreateSession', lambda o: GLib.Variant('(a{sv})', (
+        dict(o, session_handle_token=GLib.Variant('s', session_token)),)))
+    session = created['session_handle']
+
+    def select(o):
+        o.update(types=GLib.Variant('u', 1), multiple=GLib.Variant('b', False),
+                 cursor_mode=GLib.Variant('u', 2), persist_mode=GLib.Variant('u', 2))
+        try:
+            with open(TOKEN) as f:
+                o['restore_token'] = GLib.Variant('s', f.read().strip())
+        except OSError:
+            pass
+        return GLib.Variant('(oa{sv})', (session, o))
+
+    request(cast, 'SelectSources', select)
+    started = request(cast, 'Start', lambda o: GLib.Variant('(osa{sv})', (session, '', o)))
+    if started.get('restore_token'):
+        os.makedirs(os.path.dirname(TOKEN), exist_ok=True)
+        with open(TOKEN, 'w') as f:
+            f.write(started['restore_token'])
+        os.chmod(TOKEN, 0o600)
+    node = started['streams'][0][0]
+    reply, fds = bus.call_with_unix_fd_list_sync(
+        PORTAL, PATH, cast, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (session, {})),
+        GLib.VariantType('(h)'), Gio.DBusCallFlags.NONE, 5000, None, None)
+    fd = fds.get(reply.unpack()[0])
+
+    folder = os.path.expanduser('~/Vidéos/Enregistrements d’écran')
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, time.strftime('Enregistrement d’écran du %Y-%m-%d %H-%M-%S.webm'))
+    pipeline = Gst.parse_launch(
+        'pipewiresrc name=src do-timestamp=true keepalive-time=1000 ! queue ! videoconvert ! videorate ! '
+        'video/x-raw,framerate=30/1 ! queue ! vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr '
+        'target-bitrate=6000000 keyframe-max-dist=60 ! webmmux streamable=true ! filesink name=out')
+    pipeline.get_by_name('src').set_property('fd', fd)
+    pipeline.get_by_name('src').set_property('path', str(node))
+    pipeline.get_by_name('out').set_property('location', target)
+
+    loop = GLib.MainLoop()
+    result = {'ok': True}
+
+    def on_message(_bus, message):
+        if message.type == Gst.MessageType.ERROR:
+            error, _debug = message.parse_error()
+            print('gstreamer :', error.message, file=sys.stderr)
+            result['ok'] = False
+            loop.quit()
+        elif message.type == Gst.MessageType.EOS:
+            loop.quit()
+
+    watch = pipeline.get_bus()
+    watch.add_signal_watch()
+    watch.connect('message', on_message)
+
+    def stop():
+        pipeline.send_event(Gst.Event.new_eos())  # webmmux termine le fichier, puis EOS arrive sur le bus
+        GLib.timeout_add_seconds(5, lambda: loop.quit())  # filet si l'EOS ne revient pas
+        return False
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, stop)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, stop)
+
+    if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+        raise RuntimeError('pipeline GStreamer impossible à démarrer')
+    with open(STATE, 'w') as f:
+        f.write('%d %d\n' % (os.getpid(), int(time.time())))
+    try:
+        loop.run()
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        try:
+            os.unlink(STATE)
+        except OSError:
+            pass
+        try:
+            bus.call_sync(PORTAL, session, 'org.freedesktop.portal.Session', 'Close', None, None,
+                          Gio.DBusCallFlags.NONE, 2000, None)
+        except GLib.Error:
+            pass
+    if result['ok'] and os.path.exists(target):
+        notify('Enregistrement terminé : Vidéos/Enregistrements d’écran')
+    else:
+        notify('Enregistrement interrompu')
+    return 0 if result['ok'] else 1
+
+
+if __name__ == '__main__':
+    command = sys.argv[1] if len(sys.argv) > 1 else ''
+    if command == 'toggle':
+        sys.exit(toggle())
+    if command == 'run':
+        try:
+            sys.exit(run())
+        except Exception as error:  # le sélecteur d'écran refusé ou fermé, portail absent…
+            print('t1-record :', error, file=sys.stderr)
+            try:
+                os.unlink(STATE)
+            except OSError:
+                pass
+            notify('Enregistrement impossible')
+            sys.exit(1)
+    print(__doc__)
+    sys.exit(2)

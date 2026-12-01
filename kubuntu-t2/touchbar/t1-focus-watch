@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Fenêtre active + clavier virtuel pour la Touch Bar sous KDE (pendant de l'extension GNOME t1-osd).
+
+Service D-Bus de session `fr.benoit.T1Focus` (/fr/benoit/T1Focus) :
+  Set(s)   appelé par un script KWin à chaque changement de fenêtre active : écrit la classe, en minuscules,
+           dans $XDG_RUNTIME_DIR/t1-focus (lue par t1-shortcuts et par le renderer)
+  Keys(s)  envoie un raccourci (« ctrl+shift+t », « alt+left », « f5 »…) par le portail RemoteDesktop
+           (clavier seulement ; le premier appel affiche l'autorisation de KDE, le jeton est gardé dans
+           ~/.config/t1bridge/remotedesktop-token)
+Au démarrage, charge le script KWin (~/.local/share/t1bridge/t1-focus.js).
+"""
+import os, sys, time
+import gi
+from gi.repository import Gio, GLib
+
+RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
+FOCUS = os.path.join(RUNTIME, 't1-focus')
+TOKEN = os.path.expanduser('~/.config/t1bridge/remotedesktop-token')
+KWIN_SCRIPT = os.path.expanduser('~/.local/share/t1bridge/t1-focus.js')
+PORTAL, PATH = 'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop'
+RD = 'org.freedesktop.portal.RemoteDesktop'
+XML = """<node><interface name='fr.benoit.T1Focus'>
+<method name='Set'><arg type='s' direction='in'/></method>
+<method name='Keys'><arg type='s' direction='in'/></method>
+</interface></node>"""
+MODS = {'ctrl': 0xffe3, 'shift': 0xffe1, 'alt': 0xffe9, 'super': 0xffeb}
+NAMED = {'left': 0xff51, 'up': 0xff52, 'right': 0xff53, 'down': 0xff54, 'enter': 0xff0d, 'return': 0xff0d,
+         'tab': 0xff09, 'escape': 0xff1b, 'esc': 0xff1b, 'space': 0x20, 'backspace': 0xff08, 'delete': 0xffff,
+         'home': 0xff50, 'end': 0xff57, 'pageup': 0xff55, 'pagedown': 0xff56}
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+sender = bus.get_unique_name()[1:].replace('.', '_')
+ctx = GLib.MainContext.default()
+counter = [0]
+session = [None]
+
+
+def request(interface, method, make_params, timeout=120):
+    counter[0] += 1
+    token = 't1focus%d_%d' % (os.getpid(), counter[0])
+    box = []
+    sub = bus.signal_subscribe(PORTAL, 'org.freedesktop.portal.Request', 'Response',
+                               '/org/freedesktop/portal/desktop/request/%s/%s' % (sender, token), None,
+                               Gio.DBusSignalFlags.NONE, lambda *a: box.append(a[5].unpack()))
+    bus.call_sync(PORTAL, PATH, interface, method, make_params({'handle_token': GLib.Variant('s', token)}),
+                  None, Gio.DBusCallFlags.NONE, 5000, None)
+    deadline = time.time() + timeout
+    while not box and time.time() < deadline:
+        ctx.iteration(True)
+    bus.signal_unsubscribe(sub)
+    if not box or box[0][0] != 0:
+        raise RuntimeError('portail : %s refusé ou sans réponse' % method)
+    return box[0][1]
+
+
+def open_session():
+    created = request(RD, 'CreateSession', lambda o: GLib.Variant('(a{sv})', (
+        dict(o, session_handle_token=GLib.Variant('s', 't1fsess%d_%d' % (os.getpid(), counter[0]))),)))
+    sess = created['session_handle']
+
+    def select(o):
+        o.update(types=GLib.Variant('u', 1), persist_mode=GLib.Variant('u', 2))
+        try:
+            with open(TOKEN) as f:
+                o['restore_token'] = GLib.Variant('s', f.read().strip())
+        except OSError:
+            pass
+        return GLib.Variant('(oa{sv})', (sess, o))
+
+    request(RD, 'SelectDevices', select)
+    started = request(RD, 'Start', lambda o: GLib.Variant('(osa{sv})', (sess, '', o)))
+    if started.get('restore_token'):
+        os.makedirs(os.path.dirname(TOKEN), exist_ok=True)
+        with open(TOKEN, 'w') as f:
+            f.write(started['restore_token'])
+        os.chmod(TOKEN, 0o600)
+    session[0] = sess
+
+
+def keysym(name):
+    name = name.lower()
+    if name in MODS:
+        return MODS[name]
+    if name in NAMED:
+        return NAMED[name]
+    if len(name) == 1:
+        return ord(name)
+    if name[0] == 'f' and name[1:].isdigit() and 1 <= int(name[1:]) <= 12:
+        return 0xffbe + int(name[1:]) - 1
+    raise ValueError('touche inconnue : ' + name)
+
+
+def notify_key(sym, state):
+    bus.call_sync(PORTAL, PATH, RD, 'NotifyKeyboardKeysym', GLib.Variant('(oa{sv}iu)', (session[0], {}, sym, state)),
+                  None, Gio.DBusCallFlags.NONE, 2000, None)
+
+
+def send_keys(combo):
+    syms = [keysym(p) for p in combo.split('+') if p]
+    if not syms:
+        return
+    for attempt in (0, 1):
+        try:
+            if session[0] is None:
+                open_session()
+            for s in syms:
+                notify_key(s, 1)
+            for s in reversed(syms):
+                notify_key(s, 0)
+            return
+        except GLib.Error as error:  # session fermée par KDE : on la rouvre une fois
+            print('t1-focus-watch :', error.message, flush=True)
+            session[0] = None
+            if attempt:
+                raise
+
+
+def set_focus(cls):
+    cls = ''.join(c for c in cls.lower() if c.isalnum() or c in '._-')
+    tmp = FOCUS + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(cls + '\n')
+    os.replace(tmp, FOCUS)
+
+
+def on_call(_c, _s, _p, _i, method, params, invocation):
+    try:
+        value = params.unpack()[0]
+        if method == 'Set':
+            set_focus(value)
+        elif method == 'Keys':
+            send_keys(value)
+        invocation.return_value(None)
+    except Exception as error:
+        invocation.return_dbus_error('fr.benoit.T1Focus.Error', str(error))
+
+
+def load_kwin_script():
+    name = 't1focus'
+    kw = lambda m, p: bus.call_sync('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting', m, p, None,
+                                    Gio.DBusCallFlags.NONE, 3000, None)
+    try:
+        if kw('isScriptLoaded', GLib.Variant('(s)', (name,))).unpack()[0]:
+            kw('unloadScript', GLib.Variant('(s)', (name,)))
+        kw('loadScript', GLib.Variant('(ss)', (KWIN_SCRIPT, name)))
+        kw('start', None)
+    except GLib.Error as error:
+        print('t1-focus-watch : KWin :', error.message, flush=True)
+
+
+def on_bus(connection, _name):
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+    connection.register_object('/fr/benoit/T1Focus', node.interfaces[0], on_call, None, None)
+
+
+def on_name(_c, _n):
+    GLib.timeout_add(500, lambda: (load_kwin_script(), False)[1])
+
+
+Gio.bus_own_name_on_connection(bus, 'fr.benoit.T1Focus', Gio.BusNameOwnerFlags.NONE, on_name, lambda *_: os._exit(1))
+on_bus(bus, None)
+GLib.MainLoop().run()

@@ -1,0 +1,12 @@
+#!/bin/sh
+# 2016 : sort le DSP (audio_effect.mbp2016-macos) de la veille initiale sans jouer de son
+# (capture d 1 s de son moniteur). Ensuite il reste "idle" (pause-on-idle + suspend-timeout 0)
+# et PipeWire 1.4.2 republie son volume. Voir macbook/CLAUDE.md, « Volume figé à 100 % ».
+n=audio_effect.mbp2016-macos
+for i in $(seq 1 30); do
+  pw-dump 2>/dev/null | grep -q "\"node.name\": \"$n\"" && break
+  sleep 1
+done
+sleep 1
+timeout 1 pw-record --target "$n" -P "{ stream.capture.sink = true node.name = dsp-reveil }" /dev/null >/dev/null 2>&1
+exit 0

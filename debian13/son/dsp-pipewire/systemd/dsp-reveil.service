@@ -1,0 +1,12 @@
+[Unit]
+Description=Réveil du DSP haut-parleurs (volume publié par PipeWire 1.4.2)
+After=wireplumber.service
+BindsTo=wireplumber.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/dsp-reveil
+
+[Install]
+WantedBy=wireplumber.service

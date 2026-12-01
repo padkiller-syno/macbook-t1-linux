@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Historique du presse-papiers pour la Touch Bar (fournisseurs KDE et GNOME).
 
-  t1-clipboard list      les 4 derniers éléments texte, un par ligne, le plus récent d'abord
+  t1-clipboard list      les 20 derniers éléments texte, un par ligne, le plus récent d'abord
   t1-clipboard copy N    remet l'élément N (0 = le plus récent) dans le presse-papiers
 
 Sources, dans l'ordre :
@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 
-ENTRIES = 4
+ENTRIES = 20
 LINE_MAX = 160
 COPYOUS = os.path.expanduser("~/.local/share/copyous@boerdereinar.dev/clipboard.json")
 SKIP_TYPES = {"Image", "File", "Files"}

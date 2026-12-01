@@ -1,0 +1,10 @@
+[Unit]
+Description=Touch Bar : agenda et météo toutes les 5 min
+
+[Timer]
+OnStartupSec=20s
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

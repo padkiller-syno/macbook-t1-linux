@@ -1,0 +1,15 @@
+[Unit]
+Description=Touch Bar : inactivité KDE (ext-idle-notify de KWin) pour atténuer puis éteindre la barre
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# t1-touchbar lit $XDG_RUNTIME_DIR/t1-idle : « dim » après 60 s, « off » après 3 min, absent = actif
+ExecStartPre=/bin/rm -f %t/t1-idle
+ExecStart=/usr/bin/swayidle -w timeout 60 'echo dim > %t/t1-idle' resume 'rm -f %t/t1-idle' timeout 180 'echo off > %t/t1-idle' resume 'rm -f %t/t1-idle'
+ExecStopPost=/bin/rm -f %t/t1-idle
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

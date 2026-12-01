@@ -215,6 +215,16 @@ case "${2:-}" in
     read -r cur <"$f"
     if [ "$cur" = 0 ] || [ "$cur" -ge 100 ]; then echo 80 >"$f"; else echo 100 >"$f"; fi ;;
   toggle-camera) exit 1 ;;   # pas de caméra virtuelle sur le T2
+  open-calendar)  # double tape sur l'agenda de l'accueil : Merkuro Agenda, sinon KOrganizer
+    for app in org.kde.merkuro.calendar org.kde.korganizer; do
+      for dir in ${XDG_DATA_HOME:-$HOME/.local/share} /usr/local/share /usr/share; do
+        if [ -e "$dir/applications/$app.desktop" ]; then
+          systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch "$app" </dev/null >/dev/null 2>&1
+          exit 0
+        fi
+      done
+    done
+    exit 1 ;;
   launch-app)   # N = rang dans le panneau ; l'id vient du cache écrit par t1-touchbar-apps
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     read -r app <"${XDG_CACHE_HOME:-$HOME/.cache}/t1bridge/apps/$3.id" 2>/dev/null || exit 1

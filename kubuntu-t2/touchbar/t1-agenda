@@ -12,12 +12,15 @@ Fichier produit (lignes « clé valeur », remplacé d'un coup, réécrit seulem
 Sources :
   - agendas GNOME (evolution-data-server, donc aussi les comptes en ligne Google…) : premier événement
     à heure fixe pas encore terminé dans les 7 jours, récurrences comprises ; journées entières ignorées ;
+  - sinon Akonadi (KDE : comptes Google de Merkuro/KOrganizer…), lu en lecture seule dans
+    ~/.local/share/akonadi/akonadi.db : agendas cochés dans Merkuro, mêmes règles, plus les invitations refusées ;
   - météo : Open-Meteo (sans compte), pour le lieu de ~/.config/t1bridge/meteo-lieu (« lat lon », KDE)
     ou la ville de GNOME Météo (`org.gnome.Weather locations`, coordonnées de la ville seulement), au plus une requête par 30 min (cache ~/.cache/t1bridge/meteo.json).
 """
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -77,6 +80,119 @@ def next_event(now):
             if best is None or item[0] < best[0]:
                 best = item
     return best
+
+
+AKONADI = os.path.expanduser("~/.local/share/akonadi")
+MERKURO = os.path.expanduser("~/.config/merkuro.calendarrc")
+EVENT_MIME = "application/x-vnd.akonadi.calendar.event"
+
+
+def _merkuro_selection():
+    """Agendas cochés dans Merkuro ([GlobalCollectionSelection] Selection=c8,c22…), ou None."""
+    try:
+        with open(MERKURO, encoding="utf-8") as fh:
+            section = None
+            for line in fh:
+                line = line.strip()
+                if line.startswith("["):
+                    section = line
+                elif section == "[GlobalCollectionSelection]" and line.startswith("Selection="):
+                    ids = {int(x[1:]) for x in line[10:].split(",") if x[1:].isdigit()}
+                    return ids or None
+    except OSError:
+        pass
+    return None
+
+
+def akonadi_event(now):
+    """Même chose que next_event, lu dans la base SQLite d'Akonadi (KDE, en lecture seule)."""
+    try:
+        import sqlite3
+        import datetime
+        import icalendar
+        import recurring_ical_events
+    except ImportError:
+        return None
+    db = os.path.join(AKONADI, "akonadi.db")
+    if not os.path.exists(db):
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        rows = con.execute(
+            "SELECT i.collectionId, p.storage, p.data, c.name, c.enabled FROM PimItemTable i"
+            " JOIN MimeTypeTable m ON m.id = i.mimeTypeId JOIN PartTable p ON p.pimItemId = i.id"
+            " JOIN PartTypeTable t ON t.id = p.partTypeId JOIN CollectionTable c ON c.id = i.collectionId"
+            " WHERE m.name = ? AND t.ns = 'PLD' AND t.name = 'RFC822'", (EVENT_MIME,)).fetchall()
+        con.close()
+    except sqlite3.Error:
+        return None
+    selected = _merkuro_selection()
+    begin = datetime.datetime.fromtimestamp(now - 24 * 3600).astimezone()
+    stop = datetime.datetime.fromtimestamp(now + HORIZON).astimezone()
+    cutoff = (begin - datetime.timedelta(days=1)).strftime("%Y%m%d").encode()
+    best = None
+    for coll, storage, data, owner, enabled in rows:
+        if (coll not in selected) if selected else not enabled:
+            continue
+        if storage == 1:
+            name = data.decode() if isinstance(data, bytes) else str(data)
+            path = os.path.join(AKONADI, "file_db_data", name.split("_", 1)[0][-2:].zfill(2), name)
+            if not os.path.exists(path):
+                path = os.path.join(AKONADI, "file_db_data", name)
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+        if isinstance(data, str):
+            data = data.encode()
+        events = b"".join(re.findall(rb"BEGIN:VEVENT.*?END:VEVENT", data, re.S))
+        if b"RDATE" not in events:
+            if b"RRULE" in events:
+                ends = re.findall(rb"UNTIL=(\d{8})", events)
+                if len(ends) == events.count(b"RRULE") and max(ends) < cutoff:
+                    continue
+            else:
+                dates = re.findall(rb"\nDT(?:START|END)[^:\n]*:(\d{8})", events)
+                if dates and max(dates) < cutoff:
+                    continue
+        try:
+            cal = icalendar.Calendar.from_ical(data)
+            found = recurring_ical_events.of(cal).between(begin, stop)
+        except Exception:
+            continue
+        me = f"mailto:{owner}".lower() if owner and "@" in owner else None
+        for ev in found:
+            start = ev.get("DTSTART")
+            if start is None or not isinstance(start.dt, datetime.datetime):
+                continue
+            if str(ev.get("STATUS", "")).upper() == "CANCELLED":
+                continue
+            if me and _declined(ev, me):
+                continue
+            first = _epoch(start.dt)
+            end = ev.get("DTEND")
+            finish = _epoch(end.dt) if end is not None and isinstance(end.dt, datetime.datetime) else first
+            if finish <= now:
+                continue
+            item = (first, finish, str(ev.get("SUMMARY", "")).strip())
+            if best is None or item[0] < best[0]:
+                best = item
+    return best
+
+
+def _declined(ev, me):
+    attendees = ev.get("ATTENDEE")
+    if attendees is None:
+        return False
+    for att in attendees if isinstance(attendees, list) else [attendees]:
+        if str(att).lower() == me and str(att.params.get("PARTSTAT", "")).upper() == "DECLINED":
+            return True
+    return False
+
+
+def _epoch(dt):
+    return int(dt.timestamp() if dt.tzinfo else dt.astimezone().timestamp())
 
 
 def _system_zone():
@@ -221,7 +337,7 @@ def main():
         return
     now = time.time()
     lines = []
-    event = next_event(now)
+    event = next_event(now) or akonadi_event(now)
     if event:
         title = " ".join(event[2].split())[:TITLE_MAX] or "(sans titre)"
         lines += [f"event_start {int(event[0])}", f"event_end {int(event[1])}",

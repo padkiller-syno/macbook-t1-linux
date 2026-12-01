@@ -2,10 +2,13 @@
 # MacBook Pro T2 : vérifie que le DSP haut-parleurs de t2-dsp (nœud audio_effect.t2-<modèle>-speakers) est chargé.
 # Le module filter-chain se décharge sans trace si son flux de sortie tombe en erreur : on relance alors PipeWire.
 # Lancé chaque minute par t2-dsp-garde.timer (systemd utilisateur). Une relance au plus toutes les 10 min (anti-boucle).
+# Le nœud doit exister : `wpctl status` cite aussi son nom dans « Default Configured Devices »
+# même quand il est absent (faux « présent », vu le 01/12/2026), d'où pw-cli.
+dsp_present() { pw-cli ls Node 2>/dev/null | grep -qE 'node\.name = "audio_effect\.t2-[^"]+-speakers"'; }
 ETAT=${XDG_RUNTIME_DIR:-/tmp}/t2-dsp-garde.derniere
 systemctl --user -q is-active pipewire.service || exit 0
 ls /etc/pipewire/pipewire.conf.d/*t2-dsp* >/dev/null 2>&1 || exit 0
-if wpctl status 2>/dev/null | grep -qE 'audio_effect\.t2-[^ ]+-speakers'; then exit 0; fi
+if dsp_present; then exit 0; fi
 maintenant=$(date +%s); derniere=$(cat "$ETAT" 2>/dev/null || echo 0)
 puits=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.* node.name = "\(.*\)"/\1/p')
 if [ $((maintenant - derniere)) -lt 600 ]; then
@@ -16,7 +19,7 @@ echo "$maintenant" > "$ETAT"
 logger -t t2-dsp-garde "DSP haut-parleurs absent (sortie par défaut : ${puits:-?}) : relance de pipewire et wireplumber"
 systemctl --user restart pipewire.service wireplumber.service
 sleep 5
-if wpctl status 2>/dev/null | grep -qE 'audio_effect\.t2-[^ ]+-speakers'; then
+if dsp_present; then
   logger -t t2-dsp-garde "DSP haut-parleurs rétabli"
 else
   logger -t t2-dsp-garde "DSP haut-parleurs toujours absent après relance"

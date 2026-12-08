@@ -3,7 +3,7 @@
 # Touch Bar : volume / sourdine (wpctl), média (MPRIS), extinction avec l'écran (Mutter),
 # niveaux affichés par les jauges de la Touch Bar (plus de bulle GNOME depuis le 10/11).
 # Pages volume / éclairage (16/11) : curseurs (luminosité et clavier via gsd-power), micro, sortie
-# par défaut, EasyEffects, luminosité auto, veilleuse. Les infos système sont lues par le renderer.
+# par défaut, luminosité auto, veilleuse. Les infos système sont lues par le renderer.
 # Depuis le 16/11 au soir, le renderer lit lui-même l'état (native_status.rs) : `status` ne sert plus
 # qu'en secours (T1BRIDGE_NATIVE_STATUS=0, ou PipeWire / D-Bus indisponibles) ; restent les actions.
 # Appelé par t1-touchbar avec : v1 <opération> [argument]   (délai max 500 ms)
@@ -69,10 +69,6 @@ refresh_cache() {  # valeurs lentes : lecteur, sortie, veilleuse, luminosité au
     *) [[ $(amixer -c PCH cget iface=CARD,name='Headphone Jack' 2>/dev/null) == *': values=on'* ]] && { out=1; sink=hp; } ;;
   esac
   m=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) && { mic=0; [[ $m == *MUTED* ]] && mic=1; }
-  # EasyEffects : clé « bypass » (13 ms, contre 170 ms pour « easyeffects -b 3 ») ; absent = pas de champ
-  if pgrep -x easyeffects >/dev/null; then
-    case "$(gsettings get com.github.wwmm.easyeffects bypass 2>/dev/null)" in true) fx=0 ;; false) fx=1 ;; esac
-  fi
   nl=$(busctl --user get-property org.gnome.SettingsDaemon.Color /org/gnome/SettingsDaemon/Color \
        org.gnome.SettingsDaemon.Color NightLightActive 2>/dev/null)
   case "$nl" in "b true") night=1 ;; "b false") night=0 ;; esac
@@ -197,9 +193,6 @@ case "${2:-}" in
     gsd_power Keyboard "$3" ;;
   toggle-mic)        wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle; refresh_soon ;;
   cycle-output)      cycle_output; refresh_soon ;;
-  toggle-effects)
-    if [ "$(gsettings get com.github.wwmm.easyeffects bypass 2>/dev/null)" = true ]; then easyeffects -b 2; else easyeffects -b 1; fi
-    refresh_soon ;;
   toggle-auto-brightness) toggle_gsetting org.gnome.settings-daemon.plugins.power ambient-enabled; refresh_soon ;;
   toggle-night-light)     toggle_gsetting org.gnome.settings-daemon.plugins.color night-light-enabled; refresh_soon ;;
   set-theme)          # page Éclairage : Clair | Auto | Sombre (GNOME color-scheme)

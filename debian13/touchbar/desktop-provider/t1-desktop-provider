@@ -222,9 +222,11 @@ case "${2:-}" in
     systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch "$app" </dev/null >/dev/null 2>&1 ;;
   open-calendar)   # appui court sur l'agenda de l'accueil : GNOME Agenda, lancé comme launch-app
     systemd-run --user --collect --quiet -p ExitType=cgroup -- gtk-launch org.gnome.Calendar </dev/null >/dev/null 2>&1 ;;
+  refresh-weather)   # double tape sur la météo : t1-agenda sans cache (requête Open-Meteo), détaché
+    systemd-run --user --collect --quiet -- "$HOME/.local/bin/t1-agenda" refresh-weather </dev/null >/dev/null 2>&1 ;;
   net-state)   # page Réseau et touche Réseau : wifi, signal, IP, VPN ; une ligne, champs séparés par des tabulations
     ssid=""; signal=""; ip=""; dev=""
-    wifi=$(nmcli -t -f IN-USE,SSID,SIGNAL device wifi 2>/dev/null | grep '^\*:' | head -1)
+    wifi=$(nmcli -t -f IN-USE,SSID,SIGNAL device wifi list --rescan no 2>/dev/null | grep '^\*:' | head -1)
     if [ -n "$wifi" ]; then
       wifi=${wifi#\*:}; signal=${wifi##*:}; ssid=${wifi%:*}; ssid=${ssid//\\:/:}
     fi

@@ -44,27 +44,52 @@ start_cam() {
   echo "caméra activée (logiciel)"
 }
 
+# Attente d'évènement : `fuser` parcourt tous les processus (~0,12 s), le lancer chaque seconde coûtait ~13 % d'un
+# cœur. inotifywait (paquet inotify-tools) signale chaque ouverture/fermeture de $LOOP et la pose/le retrait du
+# témoin $OFF ; `fuser` ne tourne plus qu'après un évènement, ou au plus tard toutes les $FILET s. inotifywait
+# reste lancé (-m, coprocessus) : un lecteur arrivé pendant le contrôle n'est pas perdu (évènement en tampon).
+# Sans inotifywait (ou s'il meurt) : ancienne boucle d'une seconde.
+FILET=60
+INO_FD=; INO_PID=
+if command -v inotifywait >/dev/null; then
+  coproc INO { exec inotifywait -mq -e open,close,create,delete,moved_to,moved_from \
+                 --include "^($LOOP|$OFF)\$" "$LOOP" "$RUN" 2>/dev/null; }
+  INO_FD=${INO[0]}   # INO_PID est posé par coproc
+fi
+wait_event() {  # $1 = attente maximale (s)
+  [ -n "$INO_FD" ] || { sleep 1; return; }
+  local l rc
+  read -r -t "$1" -u "$INO_FD" l; rc=$?
+  if [ $rc -ne 0 ] && [ $rc -le 128 ]; then   # fin de flux : inotifywait mort → repli
+    echo "inotifywait arrêté, contrôle chaque seconde"; INO_FD=; sleep 1; return
+  fi
+  while read -r -t 0.05 -u "$INO_FD" l; do :; done   # une rafale d'évènements = un seul contrôle
+}
+
 # Format libre au démarrage (un ancien format gardé bloquerait la source), puis figé
 v4l2-ctl -d $LOOP -c keep_format=0,sustain_framerate=1
-trap 'stop_src; rm -f "$STATE"; exit 0' TERM INT
+trap 'stop_src; [ -n "$INO_PID" ] && kill $INO_PID 2>/dev/null; rm -f "$STATE"; exit 0' TERM INT
 start_black
 sleep 2
 v4l2-ctl -d $LOOP -c keep_format=1
-while sleep 1; do
+since=   # instant ($SECONDS) où le dernier lecteur est parti, caméra encore allumée
+while :; do
   [ -n "$SRC" ] && ! kill -0 $SRC 2>/dev/null && { SRC=; MODE=; }
   readers=$(fuser $LOOP 2>/dev/null | tr -s ' ' '\n' | grep -vxE "${SRC:-x}|")
   if [ -e "$OFF" ]; then
     # coupure volontaire : noir, caméra réelle libérée
     [ "$MODE" = prive ] || { stop_src; start_black; MODE=prive; echo "caméra coupée (volontaire)"; }
-    idle=0
+    since=
   elif [ -n "$readers" ]; then
-    idle=0
+    since=
     if [ "$MODE" != camera ]; then stop_src; start_cam || start_black; fi
   else
     if [ "$MODE" = camera ]; then
-      idle=$((idle+1))
-      [ $idle -ge $GRACE ] && { stop_src; start_black; idle=0; echo "caméra coupée"; }
+      [ -n "$since" ] || since=$SECONDS
+      [ $((SECONDS - since)) -ge $GRACE ] && { stop_src; start_black; since=; echo "caméra coupée"; }
     elif [ -z "$SRC" ] || [ "$MODE" = prive ]; then stop_src; start_black; fi
   fi
   [ "$MODE" != "$shown" ] && { printf '%s\n' "${MODE:-noir}" > "$STATE"; shown=$MODE; }
+  # délai de grâce en cours : contrôle chaque seconde ; sinon on dort jusqu'au prochain évènement
+  if [ -n "$since" ]; then wait_event 1; else wait_event $FILET; fi
 done

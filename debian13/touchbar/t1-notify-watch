@@ -16,7 +16,9 @@ from gi.repository import Gio, GLib
 
 RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
 OUT = os.path.join(RUNTIME, 't1-notification')
-IGNORED_APPS = {'Touch Bar'}
+# Applis non relayées (nom envoyé ou id .desktop) : la Touch Bar elle-même, et Plexamp dont chaque
+# changement de morceau est une notification alors que l'accueil montre déjà le morceau en cours.
+IGNORED_APPS = {'Touch Bar', 'Plexamp', 'com.plexamp.Plexamp'}
 RULES = [
     "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
     "type='method_call',interface='org.gtk.Notifications',member='AddNotification'",
@@ -30,7 +32,7 @@ def clean(text, limit=200):
 
 
 def publish(app, title, body, entry):
-    if app in IGNORED_APPS or not (title or body):
+    if app in IGNORED_APPS or entry.removesuffix('.desktop') in IGNORED_APPS or not (title or body):
         return
     with lock:
         stamp = max(int(time.time() * 1000), last[0] + 1)

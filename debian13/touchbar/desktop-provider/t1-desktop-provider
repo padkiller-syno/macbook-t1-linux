@@ -243,7 +243,7 @@ case "${2:-}" in
   screenshot)   # page Outils : capture de tout l'écran par le portail, détachée (délai du provider : 500 ms)
     systemd-run --user --collect --quiet -- "$HOME/.local/bin/t1-screenshot" </dev/null >/dev/null 2>&1 ;;
   toggle-recording) exec "$HOME/.local/bin/t1-record" toggle </dev/null >/dev/null 2>&1 ;;   # démarre ou arrête (unité t1-record)
-  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique Copyous, 4 lignes
+  clip-list) exec "$HOME/.local/bin/t1-clipboard" list ;;   # historique t1-osd (ou Copyous), 20 éléments
   clip-copy)    # N = rang dans l'historique (0 = le plus récent), écrit par l'extension t1-osd
     [[ ${3:-} =~ ^[0-9]+$ ]] || exit 2
     exec "$HOME/.local/bin/t1-clipboard" copy "$3" ;;

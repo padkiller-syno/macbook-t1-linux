@@ -6,7 +6,7 @@
 
 Sources, dans l'ordre :
   - KDE : Klipper (D-Bus org.kde.klipper), historique et écriture du presse-papiers ;
-  - GNOME : extension Copyous (~/.local/share/copyous@boerdereinar.dev/clipboard.json) pour
+  - GNOME : historique tenu par l'extension t1-osd ($XDG_RUNTIME_DIR/t1-clipboard.json), sinon extension Copyous (~/.local/share/copyous@boerdereinar.dev/clipboard.json) pour
     l'historique, extension t1-osd (fr.benoit.T1Osd.SetClipboard) pour l'écriture.
 Tout passe par busctl : le texte est un argument à part, jamais réinterprété.
 """
@@ -18,6 +18,7 @@ import sys
 
 ENTRIES = 20
 LINE_MAX = 160
+T1_HISTORY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), "t1-clipboard.json")
 COPYOUS = os.path.expanduser("~/.local/share/copyous@boerdereinar.dev/clipboard.json")
 SKIP_TYPES = {"Image", "File", "Files"}
 
@@ -38,6 +39,16 @@ def klipper_history():
             if text.strip() and not re.fullmatch(r"▨ \d+ x \d+", text.strip())]
 
 
+def t1_history():
+    """Historique tenu par l'extension t1-osd (tmpfs), le plus récent d'abord."""
+    try:
+        with open(T1_HISTORY, encoding="utf-8") as handle:
+            entries = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [e for e in entries if isinstance(e, str) and e.strip()]
+
+
 def copyous_history():
     try:
         with open(COPYOUS, encoding="utf-8") as handle:
@@ -53,7 +64,9 @@ def copyous_history():
 
 def history():
     found = klipper_history()
-    return (found, "kde") if found is not None else (copyous_history(), "gnome")
+    if found is not None:
+        return found, "kde"
+    return (t1_history() or copyous_history()), "gnome"
 
 
 def one_line(text):

@@ -10,6 +10,10 @@
 // - Chaque nouvelle sélection de texte (sélection primaire) touche $XDG_RUNTIME_DIR/t1bridge-selection :
 //   la Touch Bar ouvre alors sa page Historique.
 //
+// Historique propre (09/12, remplace l'extension Copyous, désactivée pour économiser du CPU) :
+// - chaque nouveau texte du presse-papiers (CLIPBOARD) est ajouté à $XDG_RUNTIME_DIR/t1-clipboard.json
+//   (tmpfs : effacé à la fin de session, donc pas de mots de passe copiés sur le disque), 20 éléments, le plus récent d'abord.
+//
 // Raccourcis par application (01/12) :
 // - la fenêtre active est écrite dans $XDG_RUNTIME_DIR/t1-focus (classe WM en minuscules, à chaque changement) ;
 // - Keys('ctrl+shift+t') envoie un raccourci par un clavier virtuel (un programme extérieur ne peut pas, sans root).
@@ -39,6 +43,9 @@ const IFACE = `
 
 // Une sélection à la souris change le propriétaire en continu : un repère au plus toutes les 300 ms.
 const SELECTION_MIN_INTERVAL_US = 300 * 1000;
+
+const HISTORY_MAX = 20;
+const ENTRY_MAX = 4000;  // caractères conservés par élément
 
 const MODIFIERS = {
     ctrl: Clutter.KEY_Control_L, shift: Clutter.KEY_Shift_L, alt: Clutter.KEY_Alt_L, super: Clutter.KEY_Super_L,
@@ -80,7 +87,12 @@ export default class T1OsdExtension extends Extension {
         this._marker = GLib.build_filenamev([GLib.get_user_runtime_dir(), 't1bridge-selection']);
         this._markedAt = 0;
         this._selection = global.display.get_selection();
+        this._historyFile = GLib.build_filenamev([GLib.get_user_runtime_dir(), 't1-clipboard.json']);
         this._selectionId = this._selection.connect('owner-changed', (_selection, type, source) => {
+            if (type === Meta.SelectionType.SELECTION_CLIPBOARD && source) {
+                this._recordClipboard();
+                return;
+            }
             if (type !== Meta.SelectionType.SELECTION_PRIMARY || !source)
                 return;
             const now = GLib.get_monotonic_time();
@@ -106,6 +118,28 @@ export default class T1OsdExtension extends Extension {
         this._selection = null;
         this._dbus?.unexport();
         this._dbus = null;
+    }
+
+    _recordClipboard() {
+        St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_clipboard, text) => {
+            try {
+                if (!text || !text.trim())
+                    return;
+                let entries = [];
+                try {
+                    const [ok, bytes] = GLib.file_get_contents(this._historyFile);
+                    if (ok)
+                        entries = JSON.parse(new TextDecoder().decode(bytes));
+                } catch (e) {
+                    entries = [];
+                }
+                const kept = text.slice(0, ENTRY_MAX);
+                entries = [kept, ...entries.filter(entry => entry !== kept)].slice(0, HISTORY_MAX);
+                GLib.file_set_contents(this._historyFile, JSON.stringify(entries));
+            } catch (e) {
+                console.error(`t1-osd historique : ${e}`);
+            }
+        });
     }
 
     Show(icon, level) {

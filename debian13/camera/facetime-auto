@@ -22,7 +22,7 @@ t1_cam() { for d in /dev/video[0-9]; do v4l2-ctl -d "$d" --list-formats 2>/dev/n
 stop_src() { [ -n "$SRC" ] && { kill $SRC 2>/dev/null; wait $SRC 2>/dev/null; }; SRC=; MODE=; }
 start_black() {
   # 1 image/s suffit : sustain_framerate=1 fait répéter la dernière image aux lecteurs (5/s coûtait ~6 % d un cœur)
-  ffmpeg -hide_banner -loglevel error -re -f lavfi -i color=black:s=1280x720:r=1 \
+  ffmpeg -hide_banner -loglevel error -threads 1 -filter_threads 1 -re -f lavfi -i color=black:s=1280x720:r=1 \
          -pix_fmt $PIXFMT -f v4l2 $LOOP & SRC=$!; MODE=noir
 }
 # GPU de décodage : la Radeon (vendor 0x1002). Décodage H.264 logiciel = ~175 % d'un cœur, par VAAPI ~25 %.
